@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { format, parseISO } from 'date-fns';
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
+import { ComposedChart, Bar, Line, ReferenceLine, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
+import { useTheme } from 'next-themes';
 import {
   Home, ArrowLeft, Plus, Download, Loader2, Pencil, Trash2, AlertTriangle,
   CheckCircle2, TrendingUp, Wallet, Users, Building2, Inbox,
@@ -28,11 +29,26 @@ const isoDaysAgo = (d: number) => new Date(Date.now() - d * 86400000).toISOStrin
 
 type Period = 'month' | '90d' | 'ytd' | 'all';
 
+// Expense groups for the cash-flow chart. Fixed hue order from the validated
+// categorical palette (light / dark steps), never cycled.
+const INCOME_COLOR = { light: '#1baf7a', dark: '#199e70' };
+const CHART_GROUPS: { key: string; label: string; cats: CatKey[]; light: string; dark: string }[] = [
+  { key: 'gMortgage', label: 'Mortgages & loans',   cats: ['mortgage'],                        light: '#2a78d6', dark: '#3987e5' },
+  { key: 'gHoa',      label: 'HOA',                 cats: ['hoa'],                             light: '#6250d6', dark: '#9085e9' },
+  { key: 'gRepairs',  label: 'Repairs & maint.',    cats: ['repairs', 'maintenance', 'capex'], light: '#e34948', dark: '#e66767' },
+  { key: 'gTaxIns',   label: 'Taxes & insurance',   cats: ['tax', 'insurance'],                light: '#e87ba4', dark: '#d55181' },
+  { key: 'gMgmt',     label: 'Management & legal',  cats: ['management', 'legal'],             light: '#eb6834', dark: '#d95926' },
+  { key: 'gOther',    label: 'Admin & other',       cats: ['utilities', 'supplies', 'other'],  light: '#eda100', dark: '#c98500' },
+];
+const groupFor = (c: CatKey) => (CHART_GROUPS.find((g) => g.cats.includes(c)) ?? CHART_GROUPS[CHART_GROUPS.length - 1]).key;
+
 export default function Properties() {
   const navigate = useNavigate();
   const { user, loading: authLoading } = useAuth();
   const { transactions, accounts, loading: finLoading } = useFinanceData();
   const pd = usePropertyData();
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
   const [period, setPeriod] = useState<Period>('month');
   const [editing, setEditing] = useState<Property | 'new' | null>(null);
   const [detail, setDetail] = useState<Property | null>(null);
@@ -158,24 +174,38 @@ export default function Properties() {
     });
   }, [pd.properties, pd.tenants, attributed]);
 
-  // Monthly income vs expenses across the portfolio (last 12 months).
+  // Net cash flow by month: income positive, each expense group negative so the
+  // bars diverge around zero, plus the net line on top.
   const trend = useMemo(() => {
-    const m = new Map<string, { month: string; income: number; expenses: number }>();
+    const blank = () => Object.fromEntries(CHART_GROUPS.map((g) => [g.key, 0])) as Record<string, number>;
+    const m = new Map<string, any>();
     const now = new Date();
     for (let i = 11; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      m.set(k, { key: k, month: format(d, 'MMM'), income: 0, expenses: 0 });
+      m.set(k, { key: k, month: format(d, 'MMM yy'), income: 0, net: 0, ...blank() });
     }
     for (const a of attributed) {
       if (typeof a.propertyId !== 'string') continue;
       const row = m.get(rentMonth(a.txn));
       if (!row) continue;
-      if (isRentIn(a.txn) || a.txn.type === 'refund') row.income += a.txn.amount;
-      else if (isCostOut(a.txn)) row.expenses += a.txn.amount;
+      if (isRentIn(a.txn) || a.txn.type === 'refund') { row.income += a.txn.amount; row.net += a.txn.amount; }
+      else if (isCostOut(a.txn)) { row[groupFor(a.category)] -= a.txn.amount; row.net -= a.txn.amount; }
     }
-    return [...m.values()].map((r) => ({ ...r, income: Math.round(r.income), expenses: Math.round(r.expenses) }));
+    return [...m.values()].map((r) => {
+      const o: any = { key: r.key, month: r.month, income: Math.round(r.income), net: Math.round(r.net) };
+      for (const g of CHART_GROUPS) o[g.key] = Math.round(r[g.key]);
+      return o;
+    });
   }, [attributed]);
+
+  // Headline numbers: the last COMPLETE month, and the average across complete
+  // months (the current month is partial, so including it would mislead).
+  const trendStats = useMemo(() => {
+    const complete = trend.filter((r) => r.key !== curMonth());
+    const avg = complete.length ? complete.reduce((s2, r) => s2 + r.net, 0) / complete.length : 0;
+    return { last: complete.length ? complete[complete.length - 1] : null, avg };
+  }, [trend]);
 
   const propertyName = (id: string | null | undefined) =>
     pd.properties.find((p) => p.id === id)?.name ?? '—';
@@ -333,25 +363,46 @@ export default function Properties() {
             </Section>
 
             {/* Trend */}
-            <Section title="Income vs expenses" icon={TrendingUp} subtitle="Last 12 months · click a month for its transactions">
-              <div className="h-56 w-full">
+            <Section title="Net cash flow by month" icon={TrendingUp}
+              subtitle="Last 12 months · click a month for its transactions">
+              <div className="flex items-end gap-8 mb-3">
+                <div>
+                  <p className="text-2xl font-bold tabular-nums">
+                    {trendStats.last ? fmt(trendStats.last.net) : '—'}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {trendStats.last ? trendStats.last.month : 'Last month'}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-2xl font-bold tabular-nums">{fmt(trendStats.avg)}</p>
+                  <p className="text-xs text-muted-foreground">Monthly average</p>
+                </div>
+              </div>
+              <div className="h-72 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={trend} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                  <ComposedChart data={trend} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                    stackOffset="sign"
                     style={{ cursor: 'pointer' }}
                     onClick={(state: any) => {
                       const k = state?.activePayload?.[0]?.payload?.key;
                       if (k) setSelectedMonth((cur) => (cur === k ? null : k));
                     }}>
                     <CartesianGrid vertical={false} stroke="hsl(var(--border))" strokeOpacity={0.6} />
-                    <XAxis dataKey="month" tick={{ fontSize: 11, fill: 'hsl(var(--muted-foreground))' }} axisLine={false} tickLine={false} />
+                    <XAxis dataKey="month" tick={{ fontSize: 11, fill: 'hsl(var(--muted-foreground))' }}
+                      axisLine={false} tickLine={false} minTickGap={4} />
                     <YAxis tick={{ fontSize: 11, fill: 'hsl(var(--muted-foreground))' }} axisLine={false} tickLine={false}
-                      width={52} tickFormatter={(v) => `$${Math.round(Number(v) / 1000)}k`} />
-                    <Tooltip formatter={(v: number) => fmt(Number(v))}
-                      contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 12, fontSize: 12 }} />
-                    <Legend wrapperStyle={{ fontSize: 12 }} />
-                    <Bar dataKey="income" name="Income" fill="#1baf7a" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="expenses" name="Expenses" fill="#eb6834" radius={[4, 4, 0, 0]} />
-                  </BarChart>
+                      width={58} tickFormatter={(v) => `$${Math.round(Number(v) / 1000)}k`} />
+                    <Tooltip content={<CashFlowTooltip />} cursor={{ fill: 'hsl(var(--muted))', fillOpacity: 0.4 }} />
+                    <Legend wrapperStyle={{ fontSize: 11 }} />
+                    <ReferenceLine y={0} stroke="hsl(var(--muted-foreground))" strokeOpacity={0.5} />
+                    <Bar dataKey="income" name="Income" stackId="cf" fill={isDark ? INCOME_COLOR.dark : INCOME_COLOR.light} />
+                    {CHART_GROUPS.map((g) => (
+                      <Bar key={g.key} dataKey={g.key} name={g.label} stackId="cf" fill={isDark ? g.dark : g.light} />
+                    ))}
+                    <Line type="monotone" dataKey="net" name="Net cash flow" stroke="hsl(var(--foreground))"
+                      strokeWidth={2} dot={{ r: 3 }} isAnimationActive={false} />
+                  </ComposedChart>
                 </ResponsiveContainer>
               </div>
 
@@ -458,6 +509,30 @@ export default function Properties() {
 }
 
 /* ---------------------------------------------------------------- pieces */
+
+function CashFlowTooltip({ active, payload, label }: any) {
+  if (!active || !payload?.length) return null;
+  const rows = payload.filter((p: any) => p.dataKey !== 'net' && Math.abs(Number(p.value)) > 0.5);
+  const net = payload.find((p: any) => p.dataKey === 'net');
+  return (
+    <div className="rounded-lg border border-border bg-card px-3 py-2 shadow-md text-xs space-y-1">
+      <p className="font-medium text-card-foreground">{label}</p>
+      {rows.map((p: any) => (
+        <p key={p.dataKey} className="flex items-center justify-between gap-4">
+          <span className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-sm" style={{ background: p.color }} />{p.name}
+          </span>
+          <span className="tabular-nums">{fmt(Math.abs(Number(p.value)))}</span>
+        </p>
+      ))}
+      {net && (
+        <p className="flex items-center justify-between gap-4 border-t border-border pt-1 font-semibold">
+          <span>Net</span><span className="tabular-nums">{fmt(Number(net.value))}</span>
+        </p>
+      )}
+    </div>
+  );
+}
 
 function Section({ title, icon: Icon, subtitle, children }: {
   title: string; icon: React.ComponentType<{ className?: string }>; subtitle?: string; children: React.ReactNode;
