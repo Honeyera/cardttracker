@@ -49,6 +49,15 @@ export interface Tenant {
 
 export interface Attribution { propertyId: string | null; category: string | null }
 
+// A payee rule. Several rows may share a merchantKey (one servicer, four
+// mortgages); `amount` then says which property each payment belongs to.
+export interface PropertyRule {
+  merchantKey: string;      // lowercase SUBSTRING matched against payee + description
+  propertyId: string;
+  category: string | null;
+  amount: number | null;
+}
+
 const mapProperty = (r: any): Property => ({
   id: r.id,
   name: r.name,
@@ -110,14 +119,20 @@ export function usePropertyData() {
     },
   });
 
-  // merchant_key -> { propertyId, category }
+  // Payee rules. Several rows can share a merchant_key (one servicer paying four
+  // mortgages); `amount` then disambiguates which property each payment is for.
   const rulesQuery = useQuery({
     queryKey: ['properties', 'rules', user?.id],
     enabled: !!user,
-    queryFn: async (): Promise<Map<string, Attribution>> => {
-      const { data, error } = await db().from('property_rules').select('merchant_key, property_id, category');
-      if (error) return new Map();
-      return new Map((data ?? []).map((r: any) => [r.merchant_key, { propertyId: r.property_id, category: r.category ?? null }]));
+    queryFn: async (): Promise<PropertyRule[]> => {
+      const { data, error } = await db().from('property_rules').select('merchant_key, property_id, category, amount');
+      if (error) return [];
+      return (data ?? []).map((r: any) => ({
+        merchantKey: (r.merchant_key ?? '').toLowerCase(),
+        propertyId: r.property_id,
+        category: r.category ?? null,
+        amount: num(r.amount),
+      }));
     },
   });
 
@@ -190,12 +205,16 @@ export function usePropertyData() {
   };
 
   // Tag a payee to a property — applies to all of its past & future transactions.
+  // Replaces any existing rules for that payee (the UI assigns one property at a
+  // time; multi-property/amount rules are seeded for shared payees).
   const setRule = async (merchantKey: string, propertyId: string, category?: string | null) => {
     if (!user || !merchantKey) return;
-    await db().from('property_rules').upsert(
-      { user_id: user.id, merchant_key: merchantKey, property_id: propertyId, category: category ?? null, updated_at: new Date().toISOString() },
-      { onConflict: 'user_id,merchant_key' },
-    );
+    const key = merchantKey.toLowerCase();
+    await db().from('property_rules').delete().eq('user_id', user.id).eq('merchant_key', key);
+    await db().from('property_rules').insert({
+      user_id: user.id, merchant_key: key, property_id: propertyId,
+      category: category ?? null, updated_at: new Date().toISOString(),
+    });
     refresh();
   };
 
@@ -224,7 +243,7 @@ export function usePropertyData() {
   return {
     properties: propertiesQuery.data ?? [],
     tenants: tenantsQuery.data ?? [],
-    rules: rulesQuery.data ?? new Map<string, Attribution>(),
+    rules: rulesQuery.data ?? [],
     overrides: overridesQuery.data ?? new Map<string, Attribution>(),
     loading: propertiesQuery.isLoading,
     refresh,

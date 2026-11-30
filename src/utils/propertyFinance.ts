@@ -1,5 +1,5 @@
 import { FinanceTransaction } from '@/hooks/useFinanceData';
-import { Attribution, Property } from '@/hooks/usePropertyData';
+import type { Attribution, Property, PropertyRule } from '@/hooks/usePropertyData';
 
 // Finance helpers for the Properties page: payee normalization, Schedule-E-style
 // categories, transaction→property attribution, and per-property P&L / returns.
@@ -71,20 +71,45 @@ export function deriveCategory(t: FinanceTransaction): CatKey {
   return 'other';
 }
 
+// A rule matches if its pattern appears in the payee key or the raw description.
+// Substring (not exact) so one rule survives bank-description noise, e.g. "valon"
+// catches "VALON PAYMENT", "VALON MORTGAGE WEB PMT", etc.
+const ruleHay = (t: FinanceTransaction) =>
+  `${merchantKey(t)} ${(t.description ?? '').toLowerCase()} ${(t.merchantName ?? '').toLowerCase()}`;
+
+export const matchingRules = (t: FinanceTransaction, rules: PropertyRule[]) => {
+  const hay = ruleHay(t);
+  return rules.filter((r) => r.merchantKey && hay.includes(r.merchantKey));
+};
+
 // Which property does this transaction belong to?
 //   string    -> that property id
 //   null      -> explicitly excluded (override says "not a property cost")
 //   undefined -> unassigned; needs tagging
+//
+// When several properties share a payee (one servicer for 4 mortgages, one HOA
+// for 3 condos), the rule whose expected amount is CLOSEST to the transaction
+// wins. Closest-match rather than exact so it survives escrow/fee drift.
 export function attribute(
   t: FinanceTransaction,
-  rules: Map<string, Attribution>,
+  rules: PropertyRule[],
   overrides: Map<string, Attribution>,
 ): { propertyId: string | null | undefined; category: CatKey } {
   const o = overrides.get(t.id);
   if (o) return { propertyId: o.propertyId, category: (o.category as CatKey) || deriveCategory(t) };
-  const r = rules.get(merchantKey(t));
-  if (r) return { propertyId: r.propertyId, category: (r.category as CatKey) || deriveCategory(t) };
-  return { propertyId: undefined, category: deriveCategory(t) };
+
+  const matches = matchingRules(t, rules);
+  if (matches.length === 0) return { propertyId: undefined, category: deriveCategory(t) };
+
+  let best = matches[0];
+  if (matches.length > 1) {
+    const withAmount = matches.filter((r) => r.amount != null);
+    if (withAmount.length) {
+      best = withAmount.reduce((a, b) =>
+        Math.abs((a.amount as number) - t.amount) <= Math.abs((b.amount as number) - t.amount) ? a : b);
+    }
+  }
+  return { propertyId: best.propertyId, category: (best.category as CatKey) || deriveCategory(t) };
 }
 
 export interface PropertyStats {
