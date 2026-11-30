@@ -36,6 +36,7 @@ export default function Properties() {
   const [period, setPeriod] = useState<Period>('month');
   const [editing, setEditing] = useState<Property | 'new' | null>(null);
   const [detail, setDetail] = useState<Property | null>(null);
+  const [selectedMonth, setSelectedMonth] = useState<string | null>(null); // YYYY-MM from the trend chart
 
   const isOwner = useMemo(() => !!user && accounts.some((a) => a.userId === user.id), [user, accounts]);
 
@@ -164,7 +165,7 @@ export default function Properties() {
     for (let i = 11; i >= 0; i--) {
       const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
       const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
-      m.set(k, { month: format(d, 'MMM'), income: 0, expenses: 0 });
+      m.set(k, { key: k, month: format(d, 'MMM'), income: 0, expenses: 0 });
     }
     for (const a of attributed) {
       if (typeof a.propertyId !== 'string') continue;
@@ -175,6 +176,25 @@ export default function Properties() {
     }
     return [...m.values()].map((r) => ({ ...r, income: Math.round(r.income), expenses: Math.round(r.expenses) }));
   }, [attributed]);
+
+  const propertyName = (id: string | null | undefined) =>
+    pd.properties.find((p) => p.id === id)?.name ?? '—';
+
+  const monthRows = useMemo(() => {
+    if (!selectedMonth) return [];
+    return attributed
+      .filter((a) => typeof a.propertyId === 'string' && rentMonth(a.txn) === selectedMonth)
+      .sort((x, y) => (x.txn.date < y.txn.date ? 1 : -1));
+  }, [attributed, selectedMonth]);
+
+  const monthTotals = useMemo(() => {
+    let income = 0, expenses = 0;
+    for (const a of monthRows) {
+      if (isRentIn(a.txn) || a.txn.type === 'refund') income += a.txn.amount;
+      else if (isCostOut(a.txn)) expenses += a.txn.amount;
+    }
+    return { income, expenses };
+  }, [monthRows]);
 
   const exportCsv = () => {
     const rows = [['Date', 'Property', 'Category', 'Description', 'In', 'Out']];
@@ -313,10 +333,15 @@ export default function Properties() {
             </Section>
 
             {/* Trend */}
-            <Section title="Income vs expenses" icon={TrendingUp} subtitle="Last 12 months">
+            <Section title="Income vs expenses" icon={TrendingUp} subtitle="Last 12 months · click a month for its transactions">
               <div className="h-56 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={trend} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                  <BarChart data={trend} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                    style={{ cursor: 'pointer' }}
+                    onClick={(state: any) => {
+                      const k = state?.activePayload?.[0]?.payload?.key;
+                      if (k) setSelectedMonth((cur) => (cur === k ? null : k));
+                    }}>
                     <CartesianGrid vertical={false} stroke="hsl(var(--border))" strokeOpacity={0.6} />
                     <XAxis dataKey="month" tick={{ fontSize: 11, fill: 'hsl(var(--muted-foreground))' }} axisLine={false} tickLine={false} />
                     <YAxis tick={{ fontSize: 11, fill: 'hsl(var(--muted-foreground))' }} axisLine={false} tickLine={false}
@@ -329,6 +354,52 @@ export default function Properties() {
                   </BarChart>
                 </ResponsiveContainer>
               </div>
+
+              {selectedMonth && (
+                <div className="mt-4 border-t border-border pt-4">
+                  <div className="flex items-center justify-between mb-2 flex-wrap gap-2">
+                    <p className="text-sm font-semibold">
+                      {format(parseISO(`${selectedMonth}-01`), 'MMMM yyyy')}
+                      <span className="text-muted-foreground font-normal">
+                        {' · '}{monthRows.length} transaction{monthRows.length === 1 ? '' : 's'}
+                      </span>
+                    </p>
+                    <div className="flex items-center gap-3">
+                      <span className="text-sm font-semibold tabular-nums text-success">+{fmt(monthTotals.income)}</span>
+                      <span className="text-sm font-semibold tabular-nums">−{fmt(monthTotals.expenses)}</span>
+                      <span className={cn('text-sm font-bold tabular-nums',
+                        monthTotals.income - monthTotals.expenses >= 0 ? 'text-success' : 'text-destructive')}>
+                        = {fmt(monthTotals.income - monthTotals.expenses)}
+                      </span>
+                      <button type="button" className="text-xs text-primary hover:underline"
+                        onClick={() => setSelectedMonth(null)}>Clear</button>
+                    </div>
+                  </div>
+                  {monthRows.length === 0 ? (
+                    <p className="text-sm text-muted-foreground py-2">No property transactions that month.</p>
+                  ) : (
+                    <div className="max-h-96 overflow-y-auto overflow-x-hidden -mx-1 px-1 divide-y divide-border/60">
+                      {monthRows.map(({ txn, category, propertyId }) => {
+                        const inflow = isRentIn(txn) || txn.type === 'refund';
+                        return (
+                          <div key={txn.id} className="flex items-center justify-between gap-3 py-2">
+                            <div className="min-w-0">
+                              <p className="text-sm truncate">{txn.description || txn.merchantName}</p>
+                              <p className="text-xs text-muted-foreground truncate">
+                                {format(parseISO(txn.date), 'MMM d')} · {propertyName(propertyId)} · {catLabel(category)}
+                              </p>
+                            </div>
+                            <span className={cn('text-sm font-semibold tabular-nums shrink-0',
+                              inflow ? 'text-success' : 'text-foreground')}>
+                              {inflow ? '+' : '−'}{fmt(txn.amount, true)}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
             </Section>
           </>
         )}
