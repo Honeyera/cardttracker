@@ -12,7 +12,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useFinanceData, FinanceTransaction } from '@/hooks/useFinanceData';
 import { usePropertyData, Property, Tenant } from '@/hooks/usePropertyData';
 import {
-  merchantKey, attribute, computeStats, computeReturns, deriveCategory, rentMonth,
+  merchantKey, attribute, computeStats, computeReturns, computePaymentSplit, rentMonth,
   isRentIn, isCostOut, catLabel, EXPENSE_CATEGORIES, INCOME_CATEGORIES, ALL_CATEGORIES, CatKey,
 } from '@/utils/propertyFinance';
 import { Button } from '@/components/ui/button';
@@ -107,6 +107,17 @@ export default function Properties() {
       expected += p.targetRent ?? 0;
     }
     return { value, debt, equity: value - debt, expected };
+  }, [pd.properties, accounts]);
+
+  // Portfolio-wide mortgage split — cash flow alone hides the equity you build.
+  const portfolioSplit = useMemo(() => {
+    let principal = 0, interest = 0, escrow = 0;
+    for (const p of pd.properties) {
+      if (p.status === 'sold') continue;
+      const s = computePaymentSplit(p, linkedBalance(p));
+      principal += s.principal ?? 0; interest += s.interest ?? 0; escrow += s.escrow ?? 0;
+    }
+    return { principal, interest, escrow };
   }, [pd.properties, accounts]);
 
   // Rent roll for the current calendar month.
@@ -238,6 +249,15 @@ export default function Properties() {
               <Stat label="Net cash flow" value={fmt(portfolio.net)} tone={portfolio.net >= 0 ? 'success' : 'danger'} />
               <Stat label="Total equity" value={fmt(totals.equity)} sub={`${fmt(totals.value)} value − ${fmt(totals.debt)} debt`} />
             </div>
+
+            {/* The part cash flow hides: principal paydown is wealth, not cost. */}
+            {portfolioSplit.principal > 0 && (
+              <div className="grid gap-3 grid-cols-3">
+                <Stat label="Equity building / mo" value={fmt(portfolioSplit.principal)} tone="success" sub="principal paid down" />
+                <Stat label="Interest / mo" value={fmt(portfolioSplit.interest)} sub="tax deductible" />
+                <Stat label="Escrow / mo" value={fmt(portfolioSplit.escrow)} sub="taxes + insurance" />
+              </div>
+            )}
 
             {/* Rent roll */}
             <Section title="Rent roll" icon={Wallet} subtitle={format(new Date(), 'MMMM yyyy')}>
@@ -532,7 +552,8 @@ function PropertyFormDialog({ property, accounts, onClose, onSave, onDelete }: {
     currentValue: property?.currentValue ?? '',
     mortgageAccountId: property?.mortgageAccountId ?? '', mortgageOriginal: property?.mortgageOriginal ?? '',
     mortgageBalance: property?.mortgageBalance ?? '', mortgageRate: property?.mortgageRate ?? '',
-    mortgagePayment: property?.mortgagePayment ?? '', notes: property?.notes ?? '',
+    mortgagePayment: property?.mortgagePayment ?? '', mortgageEscrow: property?.mortgageEscrow ?? '',
+    loanNumber: property?.loanNumber ?? '', notes: property?.notes ?? '',
   }));
   const [busy, setBusy] = useState(false);
   const set = (k: string) => (e: any) => setF((s: any) => ({ ...s, [k]: e?.target ? e.target.value : e }));
@@ -548,6 +569,7 @@ function PropertyFormDialog({ property, accounts, onClose, onSave, onDelete }: {
         purchasePrice: n(f.purchasePrice), purchaseDate: f.purchaseDate || null, currentValue: n(f.currentValue),
         mortgageAccountId: f.mortgageAccountId || null, mortgageOriginal: n(f.mortgageOriginal),
         mortgageBalance: n(f.mortgageBalance), mortgageRate: n(f.mortgageRate), mortgagePayment: n(f.mortgagePayment),
+        mortgageEscrow: n(f.mortgageEscrow), loanNumber: f.loanNumber,
         notes: f.notes,
       });
     } finally { setBusy(false); }
@@ -607,9 +629,17 @@ function PropertyFormDialog({ property, accounts, onClose, onSave, onDelete }: {
               <Field label="Original loan"><Input type="number" value={f.mortgageOriginal} onChange={set('mortgageOriginal')} /></Field>
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Rate %"><Input type="number" step="0.001" value={f.mortgageRate} onChange={set('mortgageRate')} /></Field>
-                <Field label="Payment / mo"><Input type="number" value={f.mortgagePayment} onChange={set('mortgagePayment')} /></Field>
+                <Field label="Payment / mo (total)"><Input type="number" step="0.01" value={f.mortgagePayment} onChange={set('mortgagePayment')} /></Field>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Escrow / mo (tax+ins)"><Input type="number" step="0.01" value={f.mortgageEscrow} onChange={set('mortgageEscrow')} /></Field>
+                <Field label="Loan number"><Input value={f.loanNumber} onChange={set('loanNumber')} /></Field>
               </div>
             </div>
+            <p className="text-[11px] text-muted-foreground mt-2">
+              With the balance, rate, payment and escrow, the principal/interest split is computed automatically
+              each month — no need to re-enter it as the loan amortizes.
+            </p>
           </div>
 
           <Field label="Notes"><Input value={f.notes} onChange={set('notes')} /></Field>
@@ -658,6 +688,41 @@ function PropertyDetailDialog({ property, rows, months, balance, tenants, onSave
             <div><p className="text-xs text-muted-foreground">Equity</p><p className="font-medium">{r.equity != null ? fmt(r.equity) : '—'}</p></div>
             <div><p className="text-xs text-muted-foreground">Cap / CoC</p><p className="font-medium">{pct(r.capRate)} / {pct(r.cashOnCash)}</p></div>
           </div>
+
+          {(() => {
+            const split = computePaymentSplit(property, balance);
+            if (!split.payment) return null;
+            return (
+              <div>
+                <p className="text-xs uppercase tracking-wide font-semibold text-muted-foreground mb-2">Mortgage payment breakdown</p>
+                <div className="rounded-lg border border-border p-3">
+                  <div className="flex items-baseline justify-between flex-wrap gap-2">
+                    <span className="text-lg font-bold tabular-nums">
+                      {fmt(split.payment, true)}<span className="text-xs text-muted-foreground font-normal">/mo</span>
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {property.mortgageRate != null ? `${property.mortgageRate}%` : ''}
+                      {property.loanNumber ? ` · loan #${property.loanNumber}` : ''}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-3 gap-2 mt-2 text-sm">
+                    <div><p className="text-xs text-muted-foreground">Principal</p>
+                      <p className="font-medium tabular-nums text-success">{split.principal != null ? fmt(split.principal, true) : '—'}</p></div>
+                    <div><p className="text-xs text-muted-foreground">Interest</p>
+                      <p className="font-medium tabular-nums">{split.interest != null ? fmt(split.interest, true) : '—'}</p></div>
+                    <div><p className="text-xs text-muted-foreground">Escrow</p>
+                      <p className="font-medium tabular-nums">{fmt(split.escrow, true)}</p></div>
+                  </div>
+                  {split.interest != null && (
+                    <p className="text-[11px] text-muted-foreground mt-2">
+                      Principal builds equity (~{fmt((split.principal ?? 0) * 12)}/yr) and isn't an expense.
+                      Interest (~{fmt(split.interest * 12)}/yr){split.escrow ? ' and escrow (taxes + insurance)' : ''} are deductible.
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           <div>
             <p className="text-xs uppercase tracking-wide font-semibold text-muted-foreground mb-2">Expenses by category</p>

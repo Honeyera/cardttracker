@@ -24,7 +24,11 @@ export interface Property {
   mortgageOriginal: number | null;
   mortgageBalance: number | null;
   mortgageRate: number | null;
-  mortgagePayment: number | null;
+  mortgagePayment: number | null;   // total monthly payment (P+I+escrow)
+  mortgageEscrow: number | null;    // escrow portion (taxes + insurance)
+  loanNumber: string | null;
+  loanOriginationDate: string | null;
+  loanMaturityDate: string | null;
   notes: string | null;
   sortOrder: number;
 }
@@ -60,6 +64,10 @@ const mapProperty = (r: any): Property => ({
   mortgageBalance: num(r.mortgage_balance),
   mortgageRate: num(r.mortgage_rate),
   mortgagePayment: num(r.mortgage_payment),
+  mortgageEscrow: num(r.mortgage_escrow),
+  loanNumber: r.loan_number ?? null,
+  loanOriginationDate: r.loan_origination_date ?? null,
+  loanMaturityDate: r.loan_maturity_date ?? null,
   notes: r.notes ?? null,
   sortOrder: r.sort_order ?? 0,
 });
@@ -141,6 +149,10 @@ export function usePropertyData() {
       mortgage_balance: p.mortgageBalance ?? null,
       mortgage_rate: p.mortgageRate ?? null,
       mortgage_payment: p.mortgagePayment ?? null,
+      mortgage_escrow: p.mortgageEscrow ?? null,
+      loan_number: p.loanNumber || null,
+      loan_origination_date: p.loanOriginationDate || null,
+      loan_maturity_date: p.loanMaturityDate || null,
       notes: p.notes || null,
       sort_order: p.sortOrder ?? 0,
     };

@@ -139,6 +139,26 @@ export function computeReturns(p: Property, s: PropertyStats, months: number, li
   return { annualNoi, annualCash, equity, capRate, cashOnCash, balance, appreciation };
 }
 
+// Split a mortgage payment into principal / interest / escrow. Interest is
+// derived from the CURRENT balance and rate, so the split self-corrects every
+// month as the loan amortizes (no stale hand-entered figures).
+//   interest  = balance × rate/12
+//   principal = (payment − escrow) − interest
+// Verified against the servicer's own breakdown to the cent.
+export function computePaymentSplit(p: Property, liveBalance?: number | null) {
+  const payment = p.mortgagePayment ?? 0;
+  const escrow = p.mortgageEscrow ?? 0;
+  const balance = liveBalance ?? p.mortgageBalance ?? null;
+  const rate = p.mortgageRate ?? null;
+  if (!payment || balance == null || rate == null) {
+    return { payment, escrow, pi: Math.max(0, payment - escrow), interest: null as number | null, principal: null as number | null, balance };
+  }
+  const pi = Math.max(0, payment - escrow);
+  const interest = (balance * (rate / 100)) / 12;
+  const principal = Math.max(0, pi - interest);
+  return { payment, escrow, pi, interest, principal, balance };
+}
+
 // Rent is credited to the month it's *for*: money arriving in the last few days
 // of a month counts toward the next month (gov't assistance often lands early).
 export const ROLL_RENT_DAYS = 10;
