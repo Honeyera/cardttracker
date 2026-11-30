@@ -94,22 +94,48 @@ export function attribute(
   t: FinanceTransaction,
   rules: PropertyRule[],
   overrides: Map<string, Attribution>,
-): { propertyId: string | null | undefined; category: CatKey } {
+): { propertyId: string | null | undefined; category: CatKey; candidates?: string[] } {
   const o = overrides.get(t.id);
   if (o) return { propertyId: o.propertyId, category: (o.category as CatKey) || deriveCategory(t) };
 
   const matches = matchingRules(t, rules);
   if (matches.length === 0) return { propertyId: undefined, category: deriveCategory(t) };
 
-  let best = matches[0];
-  if (matches.length > 1) {
-    const withAmount = matches.filter((r) => r.amount != null);
-    if (withAmount.length) {
-      best = withAmount.reduce((a, b) =>
-        Math.abs((a.amount as number) - t.amount) <= Math.abs((b.amount as number) - t.amount) ? a : b);
-    }
+  const cat = (r: PropertyRule) => (r.category as CatKey) || deriveCategory(t);
+  if (matches.length === 1) return { propertyId: matches[0].propertyId, category: cat(matches[0]) };
+
+  const withAmount = matches.filter((r) => r.amount != null);
+  const pool = withAmount.length ? withAmount : matches;
+  const dist = (r: PropertyRule) => (r.amount == null ? 0 : Math.abs(r.amount - t.amount));
+  const min = Math.min(...pool.map(dist));
+  const tied = pool.filter((r) => Math.abs(dist(r) - min) < 0.005);
+
+  if (tied.length === 1) return { propertyId: tied[0].propertyId, category: cat(tied[0]) };
+  // Genuinely indistinguishable (e.g. three identical $275 HOA bills, one per
+  // condo). Report every candidate; resolveAmbiguous() spreads them 1:1.
+  const candidates = tied.map((r) => r.propertyId).sort();
+  return { propertyId: candidates[0], category: cat(tied[0]), candidates };
+}
+
+// Spread indistinguishable same-payee/same-day/same-amount transactions across
+// their candidate properties so each gets exactly one — deterministic (sorted by
+// transaction id) so the assignment is stable between renders.
+export function resolveAmbiguous<T extends {
+  txn: FinanceTransaction; propertyId: string | null | undefined; candidates?: string[];
+}>(rows: T[]): T[] {
+  const groups = new Map<string, T[]>();
+  for (const r of rows) {
+    if (!r.candidates || r.candidates.length < 2) continue;
+    const key = `${r.candidates.join(',')}|${r.txn.date}|${r.txn.amount}`;
+    const arr = groups.get(key) ?? [];
+    arr.push(r);
+    groups.set(key, arr);
   }
-  return { propertyId: best.propertyId, category: (best.category as CatKey) || deriveCategory(t) };
+  for (const arr of groups.values()) {
+    arr.sort((a, b) => (a.txn.id < b.txn.id ? -1 : 1));
+    arr.forEach((r, i) => { r.propertyId = r.candidates![i % r.candidates!.length]; });
+  }
+  return rows;
 }
 
 export interface PropertyStats {

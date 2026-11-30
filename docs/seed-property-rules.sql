@@ -33,7 +33,21 @@ where not exists (
   where r.merchant_key = v.merchant_key and r.property_id = p.id
 );
 
--- ---- 3. TODO: Briarwood HOA (shared by the three Zlotkin condos) -----
+-- ---- 2b. Briarwood HOA: three identical $275 bills, one per Zlotkin condo ----
+-- Confirmed from the data: 3 × $275.00 posted the same day each month. They're
+-- indistinguishable by amount, so all three rules carry 275.00 and the app
+-- detects the tie and spreads the three payments one-per-property (each condo
+-- ends up with exactly $275/mo, which is the truth).
+insert into public.property_rules (user_id, merchant_key, property_id, category, amount)
+select o.user_id, 'briarwood', p.id, 'hoa', 275.00
+from (select user_id from public.accounts limit 1) o
+join public.properties p on p.name in ('701 Zlotkin Cir', '705 Zlotkin Cir', '706 Zlotkin Cir')
+where not exists (
+  select 1 from public.property_rules r
+  where r.merchant_key = 'briarwood' and r.property_id = p.id
+);
+
+-- ---- 3. (reference) Briarwood lookup --------------------------------
 -- Left out on purpose: assigning all three to one property would be WRONG.
 -- First find the real per-unit amounts:
 --

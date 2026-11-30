@@ -12,7 +12,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useFinanceData, FinanceTransaction } from '@/hooks/useFinanceData';
 import { usePropertyData, Property, Tenant } from '@/hooks/usePropertyData';
 import {
-  merchantKey, attribute, matchingRules, computeStats, computeReturns, computePaymentSplit, rentMonth,
+  merchantKey, attribute, matchingRules, resolveAmbiguous, computeStats, computeReturns, computePaymentSplit, rentMonth,
   isRentIn, isCostOut, catLabel, EXPENSE_CATEGORIES, INCOME_CATEGORIES, ALL_CATEGORIES, CatKey,
 } from '@/utils/propertyFinance';
 import { Button } from '@/components/ui/button';
@@ -57,11 +57,13 @@ export default function Properties() {
   // Every transaction that could belong to a property, with its resolved
   // property + category.
   const attributed = useMemo(() => {
-    return transactions
+    const rows = transactions
       .filter((t) => (t.accountId && propertyAccountIds.has(t.accountId))
         || matchingRules(t, pd.rules).length > 0 || pd.overrides.has(t.id))
       .filter((t) => isRentIn(t) || isCostOut(t) || t.type === 'refund')
       .map((t) => ({ txn: t, ...attribute(t, pd.rules, pd.overrides) }));
+    // Spread identical same-day bills (e.g. 3× $275 HOA) one per condo.
+    return resolveAmbiguous(rows);
   }, [transactions, propertyAccountIds, pd.rules, pd.overrides]);
 
   const inPeriod = (t: FinanceTransaction) =>
