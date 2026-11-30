@@ -110,6 +110,15 @@ export function attribute(
   const min = Math.min(...pool.map(dist));
   const tied = pool.filter((r) => Math.abs(dist(r) - min) < 0.005);
 
+  // If even the closest expected amount is far off, this is an older escrow era
+  // (every historical payment would otherwise collapse onto one property).
+  // Don't pretend to know which: treat them all as candidates and spread.
+  const tolerance = Math.max(25, t.amount * 0.05);
+  if (min > tolerance) {
+    const candidates = matches.map((r) => r.propertyId).sort();
+    return { propertyId: candidates[0], category: cat(matches[0]), candidates };
+  }
+
   if (tied.length === 1) return { propertyId: tied[0].propertyId, category: cat(tied[0]) };
   // Genuinely indistinguishable (e.g. three identical $275 HOA bills, one per
   // condo). Report every candidate; resolveAmbiguous() spreads them 1:1.
@@ -126,7 +135,9 @@ export function resolveAmbiguous<T extends {
   const groups = new Map<string, T[]>();
   for (const r of rows) {
     if (!r.candidates || r.candidates.length < 2) continue;
-    const key = `${r.candidates.join(',')}|${r.txn.date}|${r.txn.amount}`;
+    // Grouped by candidate set + date only (NOT amount): four same-day mortgage
+    // payments have four different amounts but still need one per property.
+    const key = `${r.candidates.join(',')}|${r.txn.date}`;
     const arr = groups.get(key) ?? [];
     arr.push(r);
     groups.set(key, arr);
