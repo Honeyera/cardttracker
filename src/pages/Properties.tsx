@@ -12,7 +12,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useFinanceData, FinanceTransaction } from '@/hooks/useFinanceData';
 import { usePropertyData, Property, Tenant } from '@/hooks/usePropertyData';
 import {
-  merchantKey, attribute, matchingRules, resolveAmbiguous, computeStats, computeReturns, computePaymentSplit, rentMonth,
+  merchantKey, attribute, matchingRules, resolveAmbiguous, computeStats, computeReturns, computePaymentSplit, amortizedBalance, rentMonth,
   isRentIn, isCostOut, catLabel, EXPENSE_CATEGORIES, INCOME_CATEGORIES, ALL_CATEGORIES, CatKey,
 } from '@/utils/propertyFinance';
 import { Button } from '@/components/ui/button';
@@ -100,12 +100,28 @@ export default function Properties() {
     return a ? Math.abs(a.currentBalance) : null;
   };
 
+  // Effective balance: a linked Plaid loan wins; otherwise amortize the recorded
+  // balance forward using the mortgage payments actually seen in TD.
+  const effectiveBalance = useMemo(() => {
+    const m = new Map<string, number | null>();
+    for (const p of pd.properties) {
+      const linked = linkedBalance(p);
+      if (linked != null) { m.set(p.id, linked); continue; }
+      const pays = attributed
+        .filter((a) => a.propertyId === p.id && a.category === 'mortgage' && isCostOut(a.txn))
+        .map((a) => a.txn);
+      m.set(p.id, amortizedBalance(p, pays));
+    }
+    return m;
+  }, [pd.properties, accounts, attributed]);
+  const balanceOf = (p: Property) => effectiveBalance.get(p.id) ?? p.mortgageBalance ?? null;
+
   const totals = useMemo(() => {
     let value = 0, debt = 0, expected = 0;
     for (const p of pd.properties) {
       if (p.status === 'sold') continue;
       value += p.currentValue ?? 0;
-      debt += linkedBalance(p) ?? p.mortgageBalance ?? 0;
+      debt += balanceOf(p) ?? 0;
       expected += p.targetRent ?? 0;
     }
     return { value, debt, equity: value - debt, expected };
@@ -116,7 +132,7 @@ export default function Properties() {
     let principal = 0, interest = 0, escrow = 0;
     for (const p of pd.properties) {
       if (p.status === 'sold') continue;
-      const s = computePaymentSplit(p, linkedBalance(p));
+      const s = computePaymentSplit(p, balanceOf(p));
       principal += s.principal ?? 0; interest += s.interest ?? 0; escrow += s.escrow ?? 0;
     }
     return { principal, interest, escrow };
@@ -286,7 +302,7 @@ export default function Properties() {
             <div className="grid gap-4 lg:grid-cols-2">
               {pd.properties.map((p) => (
                 <PropertyCard key={p.id} property={p} rows={byProperty.get(p.id) ?? []}
-                  months={months} balance={linkedBalance(p)}
+                  months={months} balance={balanceOf(p)}
                   onOpen={() => setDetail(p)} onEdit={() => setEditing(p)} />
               ))}
             </div>
@@ -359,7 +375,7 @@ export default function Properties() {
           property={detail}
           rows={byProperty.get(detail.id) ?? []}
           months={months}
-          balance={linkedBalance(detail)}
+          balance={balanceOf(detail)}
           tenants={pd.tenants.filter((t) => t.propertyId === detail.id)}
           onSaveTenant={pd.saveTenant}
           onDeleteTenant={pd.deleteTenant}

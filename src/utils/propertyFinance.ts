@@ -214,6 +214,34 @@ export function computePaymentSplit(p: Property, liveBalance?: number | null) {
   return { payment, escrow, pi, interest, principal, balance };
 }
 
+// Keep a hand-entered balance current without a Plaid loan connection: start
+// from the recorded balance (as of mortgageBalanceDate) and apply the principal
+// portion of every mortgage payment since. Each step recomputes interest from
+// the running balance, so it mirrors real amortization.
+//
+// Returns the anchor unchanged when there's no "as of" date — amortizing from an
+// unknown starting point would silently double-count years of payments.
+export function amortizedBalance(p: Property, mortgagePayments: FinanceTransaction[]): number | null {
+  const anchor = p.mortgageBalance;
+  if (anchor == null) return null;
+  const since = p.mortgageBalanceDate;
+  if (!since || p.mortgageRate == null) return anchor;
+
+  const escrow = p.mortgageEscrow ?? 0;
+  const monthlyRate = p.mortgageRate / 100 / 12;
+  const pays = mortgagePayments
+    .filter((t) => t.date > since)
+    .sort((a, b) => (a.date < b.date ? -1 : 1));
+
+  let bal = anchor;
+  for (const t of pays) {
+    const interest = bal * monthlyRate;
+    const principal = Math.max(0, (t.amount - escrow) - interest);
+    bal = Math.max(0, bal - principal);
+  }
+  return bal;
+}
+
 // Rent is credited to the month it's *for*: money arriving in the last few days
 // of a month counts toward the next month (gov't assistance often lands early).
 export const ROLL_RENT_DAYS = 10;
