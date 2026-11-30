@@ -1,0 +1,224 @@
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { supabase } from '@/integrations/supabase/client';
+import { useAuth } from '@/contexts/AuthContext';
+
+// Data layer for the Properties page: the properties themselves, their tenants,
+// and the two attribution layers (payee rules + per-transaction overrides).
+// All tables are owner-only via RLS, so a granted viewer simply gets empty lists.
+// Requires docs/setup-properties.sql; degrades to empty data before it's run.
+
+const db = () => supabase as any;
+const num = (v: unknown): number | null => (v == null || v === '' ? null : Number(v));
+
+export interface Property {
+  id: string;
+  name: string;
+  address: string | null;
+  status: 'active' | 'vacant' | 'sold';
+  purchasePrice: number | null;
+  purchaseDate: string | null;
+  currentValue: number | null;
+  targetRent: number | null;
+  rentDueDay: number | null;
+  mortgageAccountId: string | null;
+  mortgageOriginal: number | null;
+  mortgageBalance: number | null;
+  mortgageRate: number | null;
+  mortgagePayment: number | null;
+  notes: string | null;
+  sortOrder: number;
+}
+
+export interface Tenant {
+  id: string;
+  propertyId: string;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  leaseStart: string | null;
+  leaseEnd: string | null;
+  monthlyRent: number | null;
+  deposit: number | null;
+  isActive: boolean;
+  notes: string | null;
+}
+
+export interface Attribution { propertyId: string | null; category: string | null }
+
+const mapProperty = (r: any): Property => ({
+  id: r.id,
+  name: r.name,
+  address: r.address ?? null,
+  status: r.status ?? 'active',
+  purchasePrice: num(r.purchase_price),
+  purchaseDate: r.purchase_date ?? null,
+  currentValue: num(r.current_value),
+  targetRent: num(r.target_rent),
+  rentDueDay: r.rent_due_day ?? null,
+  mortgageAccountId: r.mortgage_account_id ?? null,
+  mortgageOriginal: num(r.mortgage_original),
+  mortgageBalance: num(r.mortgage_balance),
+  mortgageRate: num(r.mortgage_rate),
+  mortgagePayment: num(r.mortgage_payment),
+  notes: r.notes ?? null,
+  sortOrder: r.sort_order ?? 0,
+});
+
+const mapTenant = (r: any): Tenant => ({
+  id: r.id,
+  propertyId: r.property_id,
+  name: r.name,
+  email: r.email ?? null,
+  phone: r.phone ?? null,
+  leaseStart: r.lease_start ?? null,
+  leaseEnd: r.lease_end ?? null,
+  monthlyRent: num(r.monthly_rent),
+  deposit: num(r.deposit),
+  isActive: r.is_active ?? true,
+  notes: r.notes ?? null,
+});
+
+export function usePropertyData() {
+  const { user } = useAuth();
+  const qc = useQueryClient();
+
+  const propertiesQuery = useQuery({
+    queryKey: ['properties', 'list', user?.id],
+    enabled: !!user,
+    queryFn: async (): Promise<Property[]> => {
+      const { data, error } = await db().from('properties').select('*').order('sort_order').order('name');
+      if (error) return [];
+      return (data ?? []).map(mapProperty);
+    },
+  });
+
+  const tenantsQuery = useQuery({
+    queryKey: ['properties', 'tenants', user?.id],
+    enabled: !!user,
+    queryFn: async (): Promise<Tenant[]> => {
+      const { data, error } = await db().from('property_tenants').select('*').order('name');
+      if (error) return [];
+      return (data ?? []).map(mapTenant);
+    },
+  });
+
+  // merchant_key -> { propertyId, category }
+  const rulesQuery = useQuery({
+    queryKey: ['properties', 'rules', user?.id],
+    enabled: !!user,
+    queryFn: async (): Promise<Map<string, Attribution>> => {
+      const { data, error } = await db().from('property_rules').select('merchant_key, property_id, category');
+      if (error) return new Map();
+      return new Map((data ?? []).map((r: any) => [r.merchant_key, { propertyId: r.property_id, category: r.category ?? null }]));
+    },
+  });
+
+  // transaction id -> { propertyId (null = explicitly excluded), category }
+  const overridesQuery = useQuery({
+    queryKey: ['properties', 'overrides', user?.id],
+    enabled: !!user,
+    queryFn: async (): Promise<Map<string, Attribution>> => {
+      const { data, error } = await db().from('transaction_property').select('transaction_id, property_id, category');
+      if (error) return new Map();
+      return new Map((data ?? []).map((r: any) => [r.transaction_id, { propertyId: r.property_id ?? null, category: r.category ?? null }]));
+    },
+  });
+
+  const refresh = () => qc.invalidateQueries({ queryKey: ['properties'] });
+
+  const saveProperty = async (p: Partial<Property> & { id?: string }) => {
+    const row: Record<string, unknown> = {
+      name: p.name,
+      address: p.address || null,
+      status: p.status ?? 'active',
+      purchase_price: p.purchasePrice ?? null,
+      purchase_date: p.purchaseDate || null,
+      current_value: p.currentValue ?? null,
+      target_rent: p.targetRent ?? null,
+      rent_due_day: p.rentDueDay ?? null,
+      mortgage_account_id: p.mortgageAccountId || null,
+      mortgage_original: p.mortgageOriginal ?? null,
+      mortgage_balance: p.mortgageBalance ?? null,
+      mortgage_rate: p.mortgageRate ?? null,
+      mortgage_payment: p.mortgagePayment ?? null,
+      notes: p.notes || null,
+      sort_order: p.sortOrder ?? 0,
+    };
+    if (p.id) await db().from('properties').update(row).eq('id', p.id);
+    else await db().from('properties').insert({ ...row, user_id: user?.id });
+    refresh();
+  };
+
+  const deleteProperty = async (id: string) => {
+    await db().from('properties').delete().eq('id', id);
+    refresh();
+  };
+
+  const saveTenant = async (t: Partial<Tenant> & { id?: string; propertyId: string }) => {
+    const row: Record<string, unknown> = {
+      property_id: t.propertyId,
+      name: t.name,
+      email: t.email || null,
+      phone: t.phone || null,
+      lease_start: t.leaseStart || null,
+      lease_end: t.leaseEnd || null,
+      monthly_rent: t.monthlyRent ?? null,
+      deposit: t.deposit ?? null,
+      is_active: t.isActive ?? true,
+      notes: t.notes || null,
+    };
+    if (t.id) await db().from('property_tenants').update(row).eq('id', t.id);
+    else await db().from('property_tenants').insert({ ...row, user_id: user?.id });
+    refresh();
+  };
+
+  const deleteTenant = async (id: string) => {
+    await db().from('property_tenants').delete().eq('id', id);
+    refresh();
+  };
+
+  // Tag a payee to a property — applies to all of its past & future transactions.
+  const setRule = async (merchantKey: string, propertyId: string, category?: string | null) => {
+    if (!user || !merchantKey) return;
+    await db().from('property_rules').upsert(
+      { user_id: user.id, merchant_key: merchantKey, property_id: propertyId, category: category ?? null, updated_at: new Date().toISOString() },
+      { onConflict: 'user_id,merchant_key' },
+    );
+    refresh();
+  };
+
+  const clearRule = async (merchantKey: string) => {
+    if (!user) return;
+    await db().from('property_rules').delete().eq('user_id', user.id).eq('merchant_key', merchantKey);
+    refresh();
+  };
+
+  // Override one transaction (propertyId null = explicitly not a property cost).
+  const setOverride = async (transactionId: string, propertyId: string | null, category?: string | null) => {
+    if (!user) return;
+    await db().from('transaction_property').upsert(
+      { user_id: user.id, transaction_id: transactionId, property_id: propertyId, category: category ?? null, updated_at: new Date().toISOString() },
+      { onConflict: 'user_id,transaction_id' },
+    );
+    refresh();
+  };
+
+  const clearOverride = async (transactionId: string) => {
+    if (!user) return;
+    await db().from('transaction_property').delete().eq('user_id', user.id).eq('transaction_id', transactionId);
+    refresh();
+  };
+
+  return {
+    properties: propertiesQuery.data ?? [],
+    tenants: tenantsQuery.data ?? [],
+    rules: rulesQuery.data ?? new Map<string, Attribution>(),
+    overrides: overridesQuery.data ?? new Map<string, Attribution>(),
+    loading: propertiesQuery.isLoading,
+    refresh,
+    saveProperty, deleteProperty,
+    saveTenant, deleteTenant,
+    setRule, clearRule,
+    setOverride, clearOverride,
+  };
+}

@@ -24,7 +24,7 @@ import {
   Wallet, LayoutDashboard, CreditCard as CardIcon, Trophy, Loader2, Building2,
   ArrowDownRight, ArrowUpRight, Landmark, TrendingUp, TrendingDown, AlertTriangle,
   CheckCircle2, CalendarClock, RefreshCw, Bell, ChevronRight, Percent, Megaphone, X, Repeat,
-  Sun, Moon, PieChart as PieChartIcon,
+  Sun, Moon, PieChart as PieChartIcon, Home,
 } from 'lucide-react';
 
 const fmtMoney = (n: number, opts: { cents?: boolean } = {}) =>
@@ -949,6 +949,11 @@ const Dashboard = () => {
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            {isOwner && (
+              <Button size="sm" variant="outline" onClick={() => navigate('/properties')} title="Investment properties">
+                <Home className="w-4 h-4 sm:mr-1" /><span className="hidden sm:inline">Properties</span>
+              </Button>
+            )}
             <Button size="sm" variant="outline" className="w-9 px-0" aria-label="Toggle dark mode"
               title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
               onClick={() => setTheme(isDark ? 'light' : 'dark')}>

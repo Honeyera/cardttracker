@@ -1,0 +1,748 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import { format, parseISO } from 'date-fns';
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
+import {
+  Home, ArrowLeft, Plus, Download, Loader2, Pencil, Trash2, AlertTriangle,
+  CheckCircle2, TrendingUp, Wallet, Users, Building2, Inbox,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import { cn } from '@/lib/utils';
+import { useAuth } from '@/contexts/AuthContext';
+import { useFinanceData, FinanceTransaction } from '@/hooks/useFinanceData';
+import { usePropertyData, Property, Tenant } from '@/hooks/usePropertyData';
+import {
+  merchantKey, attribute, computeStats, computeReturns, deriveCategory, rentMonth,
+  isRentIn, isCostOut, catLabel, EXPENSE_CATEGORIES, INCOME_CATEGORIES, ALL_CATEGORIES, CatKey,
+} from '@/utils/propertyFinance';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+
+const fmt = (n: number, cents = false) =>
+  n.toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 });
+const pct = (n: number | null) => (n == null ? '—' : `${(n * 100).toFixed(1)}%`);
+const curMonth = () => new Date().toISOString().slice(0, 7);
+const isoDaysAgo = (d: number) => new Date(Date.now() - d * 86400000).toISOString().slice(0, 10);
+
+type Period = 'month' | '90d' | 'ytd' | 'all';
+
+export default function Properties() {
+  const navigate = useNavigate();
+  const { user, loading: authLoading } = useAuth();
+  const { transactions, accounts, loading: finLoading } = useFinanceData();
+  const pd = usePropertyData();
+  const [period, setPeriod] = useState<Period>('month');
+  const [editing, setEditing] = useState<Property | 'new' | null>(null);
+  const [detail, setDetail] = useState<Property | null>(null);
+
+  const isOwner = useMemo(() => !!user && accounts.some((a) => a.userId === user.id), [user, accounts]);
+
+  // Same as the dashboard: send signed-out visitors to the login page.
+  useEffect(() => { if (!authLoading && !user) navigate('/auth'); }, [authLoading, user, navigate]);
+
+  // The TD property account is the main hub; anything explicitly ruled/overridden
+  // to a property is pulled in too (e.g. a repair paid on a credit card).
+  const propertyAccountIds = useMemo(
+    () => new Set(accounts.filter((a) => a.lastFour === '5097').map((a) => a.id)),
+    [accounts],
+  );
+
+  const periodFrom = period === '90d' ? isoDaysAgo(90)
+    : period === 'ytd' ? `${new Date().getFullYear()}-01-01` : '';
+  const months = period === 'month' ? 1 : period === '90d' ? 3
+    : period === 'ytd' ? Math.max(1, new Date().getMonth() + 1) : 12;
+
+  // Every transaction that could belong to a property, with its resolved
+  // property + category.
+  const attributed = useMemo(() => {
+    return transactions
+      .filter((t) => (t.accountId && propertyAccountIds.has(t.accountId))
+        || pd.rules.has(merchantKey(t)) || pd.overrides.has(t.id))
+      .filter((t) => isRentIn(t) || isCostOut(t) || t.type === 'refund')
+      .map((t) => ({ txn: t, ...attribute(t, pd.rules, pd.overrides) }));
+  }, [transactions, propertyAccountIds, pd.rules, pd.overrides]);
+
+  const inPeriod = (t: FinanceTransaction) =>
+    period === 'month' ? rentMonth(t) === curMonth() : (!periodFrom || t.date >= periodFrom);
+
+  const scoped = useMemo(() => attributed.filter((a) => inPeriod(a.txn)), [attributed, period, periodFrom]);
+
+  const byProperty = useMemo(() => {
+    const m = new Map<string, { txn: FinanceTransaction; category: CatKey }[]>();
+    for (const a of scoped) {
+      if (typeof a.propertyId !== 'string') continue;
+      const arr = m.get(a.propertyId) ?? [];
+      arr.push({ txn: a.txn, category: a.category });
+      m.set(a.propertyId, arr);
+    }
+    return m;
+  }, [scoped]);
+
+  const unassigned = useMemo(
+    () => scoped.filter((a) => a.propertyId === undefined)
+      .sort((x, y) => (x.txn.date < y.txn.date ? 1 : -1)),
+    [scoped],
+  );
+
+  const portfolio = useMemo(
+    () => computeStats(scoped.filter((a) => typeof a.propertyId === 'string').map((a) => ({ txn: a.txn, category: a.category }))),
+    [scoped],
+  );
+
+  // Linked mortgage balances (from the synced loan accounts).
+  const linkedBalance = (p: Property): number | null => {
+    if (!p.mortgageAccountId) return null;
+    const a = accounts.find((x) => x.id === p.mortgageAccountId);
+    return a ? Math.abs(a.currentBalance) : null;
+  };
+
+  const totals = useMemo(() => {
+    let value = 0, debt = 0, expected = 0;
+    for (const p of pd.properties) {
+      if (p.status === 'sold') continue;
+      value += p.currentValue ?? 0;
+      debt += linkedBalance(p) ?? p.mortgageBalance ?? 0;
+      expected += p.targetRent ?? 0;
+    }
+    return { value, debt, equity: value - debt, expected };
+  }, [pd.properties, accounts]);
+
+  // Rent roll for the current calendar month.
+  const rentRoll = useMemo(() => {
+    const month = curMonth();
+    return pd.properties.filter((p) => p.status !== 'sold').map((p) => {
+      const activeTenants = pd.tenants.filter((t) => t.propertyId === p.id && t.isActive);
+      const expected = p.targetRent ?? activeTenants.reduce((s, t) => s + (t.monthlyRent ?? 0), 0);
+      const received = attributed
+        .filter((a) => a.propertyId === p.id && isRentIn(a.txn) && rentMonth(a.txn) === month)
+        .reduce((s, a) => s + a.txn.amount, 0);
+      const today = new Date().getDate();
+      const due = p.rentDueDay ?? 1;
+      const status: 'paid' | 'partial' | 'late' | 'due' =
+        expected > 0 && received >= expected - 1 ? 'paid'
+          : received > 0 ? 'partial'
+            : today > due ? 'late' : 'due';
+      return { property: p, expected, received, status, tenants: activeTenants };
+    });
+  }, [pd.properties, pd.tenants, attributed]);
+
+  // Monthly income vs expenses across the portfolio (last 12 months).
+  const trend = useMemo(() => {
+    const m = new Map<string, { month: string; income: number; expenses: number }>();
+    const now = new Date();
+    for (let i = 11; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      m.set(k, { month: format(d, 'MMM'), income: 0, expenses: 0 });
+    }
+    for (const a of attributed) {
+      if (typeof a.propertyId !== 'string') continue;
+      const row = m.get(rentMonth(a.txn));
+      if (!row) continue;
+      if (isRentIn(a.txn) || a.txn.type === 'refund') row.income += a.txn.amount;
+      else if (isCostOut(a.txn)) row.expenses += a.txn.amount;
+    }
+    return [...m.values()].map((r) => ({ ...r, income: Math.round(r.income), expenses: Math.round(r.expenses) }));
+  }, [attributed]);
+
+  const exportCsv = () => {
+    const rows = [['Date', 'Property', 'Category', 'Description', 'In', 'Out']];
+    const nameOf = (id: string) => pd.properties.find((p) => p.id === id)?.name ?? '';
+    for (const a of scoped) {
+      if (typeof a.propertyId !== 'string') continue;
+      const money = isRentIn(a.txn) || a.txn.type === 'refund';
+      rows.push([
+        a.txn.date, nameOf(a.propertyId), catLabel(a.category),
+        (a.txn.description ?? '').replace(/"/g, "'"),
+        money ? a.txn.amount.toFixed(2) : '',
+        money ? '' : a.txn.amount.toFixed(2),
+      ]);
+    }
+    const csv = rows.map((r) => r.map((c) => `"${c}"`).join(',')).join('\n');
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `properties-${period}-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast.success('Exported.');
+  };
+
+  if (authLoading || !user) {
+    return <div className="min-h-screen bg-background flex items-center justify-center"><Loader2 className="w-8 h-8 animate-spin text-primary" /></div>;
+  }
+  if (!finLoading && !isOwner) {
+    return (
+      <div className="min-h-screen bg-background flex flex-col items-center justify-center gap-3 p-6 text-center">
+        <p className="text-muted-foreground">Properties are only available to the account owner.</p>
+        <Button variant="outline" onClick={() => navigate('/')}>Back to dashboard</Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-background">
+      <header className="bg-card border-b border-border sticky top-0 z-10 pt-safe">
+        <div className="max-w-6xl mx-auto px-4 py-4 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <Button size="sm" variant="ghost" className="px-2 shrink-0" onClick={() => navigate('/')} aria-label="Back">
+              <ArrowLeft className="w-4 h-4" />
+            </Button>
+            <div className="w-10 h-10 rounded-xl bg-primary flex items-center justify-center shrink-0">
+              <Home className="w-5 h-5 text-primary-foreground" />
+            </div>
+            <h1 className="text-base sm:text-xl font-bold truncate">Investment Properties</h1>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button size="sm" variant="outline" onClick={exportCsv} title="Export CSV">
+              <Download className="w-4 h-4" />
+            </Button>
+            <Button size="sm" onClick={() => setEditing('new')}>
+              <Plus className="w-4 h-4 sm:mr-1" /><span className="hidden sm:inline">Add property</span>
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      <main className="max-w-6xl mx-auto px-4 py-6 space-y-6 pb-safe">
+        {pd.properties.length === 0 ? (
+          <EmptyState onAdd={() => setEditing('new')} />
+        ) : (
+          <>
+            {/* Period */}
+            <div className="flex items-center justify-between flex-wrap gap-3">
+              <p className="text-sm text-muted-foreground">
+                {pd.properties.filter((p) => p.status !== 'sold').length} active propert
+                {pd.properties.filter((p) => p.status !== 'sold').length === 1 ? 'y' : 'ies'}
+              </p>
+              <div className="w-full sm:w-auto overflow-x-auto no-scrollbar">
+                <div className="inline-flex items-center gap-1 rounded-xl bg-muted p-1 w-max">
+                  {(['month', '90d', 'ytd', 'all'] as Period[]).map((p) => (
+                    <button key={p} type="button" onClick={() => setPeriod(p)}
+                      className={cn('px-3.5 h-8 rounded-lg text-sm font-medium transition-colors whitespace-nowrap shrink-0',
+                        period === p ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>
+                      {p === 'month' ? 'This Month' : p === '90d' ? '90d' : p === 'ytd' ? 'YTD' : 'All'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Portfolio KPIs */}
+            <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
+              <Stat label="Rent collected" value={fmt(portfolio.income)} tone="success"
+                sub={period === 'month' ? `of ${fmt(totals.expected)} expected` : undefined} />
+              <Stat label="Expenses" value={fmt(portfolio.expenses)} tone="warning" />
+              <Stat label="Net cash flow" value={fmt(portfolio.net)} tone={portfolio.net >= 0 ? 'success' : 'danger'} />
+              <Stat label="Total equity" value={fmt(totals.equity)} sub={`${fmt(totals.value)} value − ${fmt(totals.debt)} debt`} />
+            </div>
+
+            {/* Rent roll */}
+            <Section title="Rent roll" icon={Wallet} subtitle={format(new Date(), 'MMMM yyyy')}>
+              <div className="space-y-2">
+                {rentRoll.map(({ property, expected, received, status, tenants }) => (
+                  <div key={property.id} className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
+                    <div className="min-w-0">
+                      <p className="font-medium truncate">{property.name}</p>
+                      <p className="text-xs text-muted-foreground truncate">
+                        {tenants.length ? tenants.map((t) => t.name).join(', ') : 'No active tenant'}
+                        {property.rentDueDay ? ` · due day ${property.rentDueDay}` : ''}
+                      </p>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <p className="font-semibold tabular-nums">{fmt(received)} <span className="text-muted-foreground font-normal">/ {fmt(expected)}</span></p>
+                      <RentBadge status={status} />
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Section>
+
+            {/* Per-property cards */}
+            <div className="grid gap-4 lg:grid-cols-2">
+              {pd.properties.map((p) => (
+                <PropertyCard key={p.id} property={p} rows={byProperty.get(p.id) ?? []}
+                  months={months} balance={linkedBalance(p)}
+                  onOpen={() => setDetail(p)} onEdit={() => setEditing(p)} />
+              ))}
+            </div>
+
+            {/* Expense breakdown */}
+            <Section title="Where the money goes" icon={Building2} subtitle="All properties, this period">
+              <CategoryBars stats={portfolio} />
+            </Section>
+
+            {/* Trend */}
+            <Section title="Income vs expenses" icon={TrendingUp} subtitle="Last 12 months">
+              <div className="h-56 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={trend} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
+                    <CartesianGrid vertical={false} stroke="hsl(var(--border))" strokeOpacity={0.6} />
+                    <XAxis dataKey="month" tick={{ fontSize: 11, fill: 'hsl(var(--muted-foreground))' }} axisLine={false} tickLine={false} />
+                    <YAxis tick={{ fontSize: 11, fill: 'hsl(var(--muted-foreground))' }} axisLine={false} tickLine={false}
+                      width={52} tickFormatter={(v) => `$${Math.round(Number(v) / 1000)}k`} />
+                    <Tooltip formatter={(v: number) => fmt(Number(v))}
+                      contentStyle={{ background: 'hsl(var(--card))', border: '1px solid hsl(var(--border))', borderRadius: 12, fontSize: 12 }} />
+                    <Legend wrapperStyle={{ fontSize: 12 }} />
+                    <Bar dataKey="income" name="Income" fill="#1baf7a" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="expenses" name="Expenses" fill="#eb6834" radius={[4, 4, 0, 0]} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            </Section>
+          </>
+        )}
+
+        {/* Unassigned inbox — the tagging workflow */}
+        {pd.properties.length > 0 && (
+          <Section title="Needs a property" icon={Inbox}
+            subtitle={unassigned.length ? `${unassigned.length} to assign — tagging a payee applies to all its transactions` : 'All caught up'}>
+            {unassigned.length === 0 ? (
+              <p className="text-sm text-muted-foreground flex items-center gap-2 py-2">
+                <CheckCircle2 className="w-4 h-4 text-success" /> Every transaction in this period is assigned.
+              </p>
+            ) : (
+              <div className="space-y-2 max-h-96 overflow-y-auto overflow-x-hidden -mx-1 px-1">
+                {unassigned.slice(0, 60).map((a) => (
+                  <AssignRow key={a.txn.id} txn={a.txn} category={a.category} properties={pd.properties}
+                    onAssign={(propertyId, category, all) => {
+                      if (all) pd.setRule(merchantKey(a.txn), propertyId, category);
+                      else pd.setOverride(a.txn.id, propertyId, category);
+                    }}
+                    onIgnore={() => pd.setOverride(a.txn.id, null, null)} />
+                ))}
+              </div>
+            )}
+          </Section>
+        )}
+      </main>
+
+      {editing && (
+        <PropertyFormDialog
+          property={editing === 'new' ? null : editing}
+          accounts={accounts}
+          onClose={() => setEditing(null)}
+          onSave={async (p) => { await pd.saveProperty(p); setEditing(null); toast.success('Saved.'); }}
+          onDelete={editing !== 'new' ? async () => {
+            if (!confirm(`Delete ${editing.name}? Its tenants and tagging rules go too.`)) return;
+            await pd.deleteProperty(editing.id); setEditing(null); toast.success('Deleted.');
+          } : undefined}
+        />
+      )}
+
+      {detail && (
+        <PropertyDetailDialog
+          property={detail}
+          rows={byProperty.get(detail.id) ?? []}
+          months={months}
+          balance={linkedBalance(detail)}
+          tenants={pd.tenants.filter((t) => t.propertyId === detail.id)}
+          onSaveTenant={pd.saveTenant}
+          onDeleteTenant={pd.deleteTenant}
+          onClose={() => setDetail(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- pieces */
+
+function Section({ title, icon: Icon, subtitle, children }: {
+  title: string; icon: React.ComponentType<{ className?: string }>; subtitle?: string; children: React.ReactNode;
+}) {
+  return (
+    <div className="bg-card rounded-2xl border border-border p-5 shadow-sm">
+      <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
+        <h2 className="flex items-center gap-2 font-semibold"><Icon className="w-4 h-4 text-primary" />{title}</h2>
+        {subtitle && <span className="text-xs text-muted-foreground">{subtitle}</span>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function Stat({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: 'success' | 'warning' | 'danger' }) {
+  return (
+    <div className="bg-card rounded-2xl border border-border p-4 shadow-sm">
+      <p className="text-xs text-muted-foreground">{label}</p>
+      <p className={cn('text-xl sm:text-2xl font-bold tabular-nums mt-0.5',
+        tone === 'success' && 'text-success', tone === 'danger' && 'text-destructive', tone === 'warning' && 'text-warning')}>
+        {value}
+      </p>
+      {sub && <p className="text-[11px] text-muted-foreground mt-0.5 truncate">{sub}</p>}
+    </div>
+  );
+}
+
+function RentBadge({ status }: { status: 'paid' | 'partial' | 'late' | 'due' }) {
+  const map = {
+    paid: ['Paid', 'text-success'], partial: ['Partial', 'text-warning'],
+    late: ['Late', 'text-destructive'], due: ['Due', 'text-muted-foreground'],
+  } as const;
+  const [label, cls] = map[status];
+  return <span className={cn('text-xs font-semibold', cls)}>{label}</span>;
+}
+
+function CategoryBars({ stats }: { stats: ReturnType<typeof computeStats> }) {
+  const rows = EXPENSE_CATEGORIES
+    .map((c) => ({ ...c, amount: stats.byCategory.get(c.key) ?? 0 }))
+    .filter((r) => r.amount > 0)
+    .sort((a, b) => b.amount - a.amount);
+  const max = rows[0]?.amount ?? 1;
+  if (!rows.length) return <p className="text-sm text-muted-foreground">No expenses in this period.</p>;
+  return (
+    <div className="space-y-2">
+      {rows.map((r) => (
+        <div key={r.key}>
+          <div className="flex items-center justify-between text-sm">
+            <span>{r.label}</span>
+            <span className="font-semibold tabular-nums">{fmt(r.amount)}</span>
+          </div>
+          <div className="h-1.5 rounded-full bg-muted overflow-hidden mt-1">
+            <div className="h-full rounded-full bg-primary" style={{ width: `${Math.max(2, (r.amount / max) * 100)}%` }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function PropertyCard({ property, rows, months, balance, onOpen, onEdit }: {
+  property: Property; rows: { txn: FinanceTransaction; category: CatKey }[];
+  months: number; balance: number | null; onOpen: () => void; onEdit: () => void;
+}) {
+  const s = computeStats(rows);
+  const r = computeReturns(property, s, months, balance);
+  return (
+    <div className="bg-card rounded-2xl border border-border p-5 shadow-sm">
+      <div className="flex items-start justify-between gap-2">
+        <button type="button" onClick={onOpen} className="min-w-0 text-left">
+          <p className="font-semibold truncate hover:underline">{property.name}</p>
+          <p className="text-xs text-muted-foreground truncate">{property.address || 'No address'}</p>
+        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          {property.status !== 'active' && (
+            <span className="text-[11px] uppercase font-semibold text-muted-foreground border border-border rounded-full px-2 py-0.5">{property.status}</span>
+          )}
+          <Button size="sm" variant="ghost" className="px-2" onClick={onEdit} aria-label="Edit"><Pencil className="w-4 h-4" /></Button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-3 gap-2 mt-3 text-sm">
+        <div><p className="text-xs text-muted-foreground">In</p><p className="font-semibold text-success tabular-nums">{fmt(s.income)}</p></div>
+        <div><p className="text-xs text-muted-foreground">Out</p><p className="font-semibold tabular-nums">{fmt(s.expenses)}</p></div>
+        <div><p className="text-xs text-muted-foreground">Net</p>
+          <p className={cn('font-semibold tabular-nums', s.net >= 0 ? 'text-success' : 'text-destructive')}>{fmt(s.net)}</p></div>
+      </div>
+
+      <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-border text-sm">
+        <div><p className="text-xs text-muted-foreground">Equity</p><p className="font-medium tabular-nums">{r.equity != null ? fmt(r.equity) : '—'}</p></div>
+        <div><p className="text-xs text-muted-foreground">Cap rate</p><p className="font-medium tabular-nums">{pct(r.capRate)}</p></div>
+        <div><p className="text-xs text-muted-foreground">Cash-on-cash</p><p className="font-medium tabular-nums">{pct(r.cashOnCash)}</p></div>
+      </div>
+      <button type="button" onClick={onOpen} className="text-xs text-primary hover:underline mt-3">View details & transactions →</button>
+    </div>
+  );
+}
+
+function AssignRow({ txn, category, properties, onAssign, onIgnore }: {
+  txn: FinanceTransaction; category: CatKey; properties: Property[];
+  onAssign: (propertyId: string, category: CatKey, all: boolean) => void; onIgnore: () => void;
+}) {
+  const [cat, setCat] = useState<CatKey>(category);
+  const inflow = isRentIn(txn) || txn.type === 'refund';
+  return (
+    <div className="rounded-lg border border-border p-3 space-y-2">
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-sm font-medium truncate">{txn.description || txn.merchantName}</p>
+          <p className="text-xs text-muted-foreground">{format(parseISO(txn.date), 'MMM d, yyyy')}</p>
+        </div>
+        <span className={cn('font-semibold tabular-nums shrink-0', inflow ? 'text-success' : 'text-foreground')}>
+          {inflow ? '+' : '−'}{fmt(txn.amount, true)}
+        </span>
+      </div>
+      <div className="flex items-center gap-2 flex-wrap">
+        <Select value={cat} onValueChange={(v) => setCat(v as CatKey)}>
+          <SelectTrigger className="h-8 w-[150px] text-xs"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {(inflow ? INCOME_CATEGORIES : EXPENSE_CATEGORIES).map((c) => (
+              <SelectItem key={c.key} value={c.key}>{c.label}</SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select onValueChange={(v) => onAssign(v, cat, true)}>
+          <SelectTrigger className="h-8 w-[190px] text-xs"><SelectValue placeholder="Always this payee →" /></SelectTrigger>
+          <SelectContent>
+            {properties.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Select onValueChange={(v) => onAssign(v, cat, false)}>
+          <SelectTrigger className="h-8 w-[150px] text-xs"><SelectValue placeholder="Just this one →" /></SelectTrigger>
+          <SelectContent>
+            {properties.map((p) => <SelectItem key={p.id} value={p.id}>{p.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+        <Button size="sm" variant="ghost" className="h-8 text-xs text-muted-foreground" onClick={onIgnore}>Not a property cost</Button>
+      </div>
+    </div>
+  );
+}
+
+function EmptyState({ onAdd }: { onAdd: () => void }) {
+  return (
+    <div className="bg-card rounded-2xl border border-border p-10 shadow-sm text-center space-y-3">
+      <div className="mx-auto w-12 h-12 rounded-xl bg-primary/10 flex items-center justify-center"><Home className="w-6 h-6 text-primary" /></div>
+      <h2 className="text-lg font-semibold">Add your first property</h2>
+      <p className="text-sm text-muted-foreground max-w-md mx-auto">
+        Add each investment property with its purchase price, value and mortgage. Then tag the payees
+        (rent, mortgage, HOA) once and every past and future transaction is tracked automatically.
+      </p>
+      <Button onClick={onAdd}><Plus className="w-4 h-4 mr-1" />Add property</Button>
+      <p className="text-xs text-muted-foreground">If this stays empty, run <code>docs/setup-properties.sql</code> in Supabase first.</p>
+    </div>
+  );
+}
+
+/* --------------------------------------------------------------- dialogs */
+
+function Field({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <label className="block">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function PropertyFormDialog({ property, accounts, onClose, onSave, onDelete }: {
+  property: Property | null;
+  accounts: { id: string; name: string; lastFour: string | null; accountType: string }[];
+  onClose: () => void;
+  onSave: (p: Partial<Property> & { id?: string }) => Promise<void>;
+  onDelete?: () => Promise<void>;
+}) {
+  const [f, setF] = useState<any>(() => ({
+    name: property?.name ?? '', address: property?.address ?? '', status: property?.status ?? 'active',
+    targetRent: property?.targetRent ?? '', rentDueDay: property?.rentDueDay ?? '',
+    purchasePrice: property?.purchasePrice ?? '', purchaseDate: property?.purchaseDate ?? '',
+    currentValue: property?.currentValue ?? '',
+    mortgageAccountId: property?.mortgageAccountId ?? '', mortgageOriginal: property?.mortgageOriginal ?? '',
+    mortgageBalance: property?.mortgageBalance ?? '', mortgageRate: property?.mortgageRate ?? '',
+    mortgagePayment: property?.mortgagePayment ?? '', notes: property?.notes ?? '',
+  }));
+  const [busy, setBusy] = useState(false);
+  const set = (k: string) => (e: any) => setF((s: any) => ({ ...s, [k]: e?.target ? e.target.value : e }));
+  const n = (v: any) => (v === '' || v == null ? null : Number(v));
+
+  const submit = async () => {
+    if (!f.name.trim()) { toast.error('Name is required'); return; }
+    setBusy(true);
+    try {
+      await onSave({
+        id: property?.id, name: f.name.trim(), address: f.address, status: f.status,
+        targetRent: n(f.targetRent), rentDueDay: n(f.rentDueDay),
+        purchasePrice: n(f.purchasePrice), purchaseDate: f.purchaseDate || null, currentValue: n(f.currentValue),
+        mortgageAccountId: f.mortgageAccountId || null, mortgageOriginal: n(f.mortgageOriginal),
+        mortgageBalance: n(f.mortgageBalance), mortgageRate: n(f.mortgageRate), mortgagePayment: n(f.mortgagePayment),
+        notes: f.notes,
+      });
+    } finally { setBusy(false); }
+  };
+
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent className="max-w-2xl w-[95vw] max-h-[90vh] overflow-hidden flex flex-col">
+        <DialogHeader className="shrink-0">
+          <DialogTitle>{property ? `Edit ${property.name}` : 'Add property'}</DialogTitle>
+          <DialogDescription>Purchase and mortgage figures power equity, cap rate and cash-on-cash.</DialogDescription>
+        </DialogHeader>
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden -mx-1 px-1 space-y-4">
+          <div className="grid sm:grid-cols-2 gap-3">
+            <Field label="Name *"><Input value={f.name} onChange={set('name')} placeholder="Briarwood" /></Field>
+            <Field label="Address"><Input value={f.address} onChange={set('address')} placeholder="123 Briarwood Ct" /></Field>
+            <Field label="Status">
+              <Select value={f.status} onValueChange={set('status')}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="active">Active (rented)</SelectItem>
+                  <SelectItem value="vacant">Vacant</SelectItem>
+                  <SelectItem value="sold">Sold</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+              <Field label="Target rent / mo"><Input type="number" value={f.targetRent} onChange={set('targetRent')} placeholder="2400" /></Field>
+              <Field label="Rent due day"><Input type="number" min={1} max={31} value={f.rentDueDay} onChange={set('rentDueDay')} placeholder="1" /></Field>
+            </div>
+          </div>
+
+          <div>
+            <p className="text-xs uppercase tracking-wide font-semibold text-muted-foreground mb-2">Purchase & value</p>
+            <div className="grid sm:grid-cols-3 gap-3">
+              <Field label="Purchase price"><Input type="number" value={f.purchasePrice} onChange={set('purchasePrice')} /></Field>
+              <Field label="Purchase date"><Input type="date" value={f.purchaseDate ?? ''} onChange={set('purchaseDate')} /></Field>
+              <Field label="Current value"><Input type="number" value={f.currentValue} onChange={set('currentValue')} /></Field>
+            </div>
+          </div>
+
+          <div>
+            <p className="text-xs uppercase tracking-wide font-semibold text-muted-foreground mb-2">Mortgage</p>
+            <div className="grid sm:grid-cols-2 gap-3">
+              <Field label="Linked loan account (for live balance)">
+                <Select value={f.mortgageAccountId || 'none'} onValueChange={(v) => set('mortgageAccountId')(v === 'none' ? '' : v)}>
+                  <SelectTrigger><SelectValue placeholder="Not linked" /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">Not linked</SelectItem>
+                    {accounts.map((a) => (
+                      <SelectItem key={a.id} value={a.id}>{a.name}{a.lastFour ? ` ••${a.lastFour}` : ''}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </Field>
+              <Field label="Balance (if not linked)"><Input type="number" value={f.mortgageBalance} onChange={set('mortgageBalance')} /></Field>
+              <Field label="Original loan"><Input type="number" value={f.mortgageOriginal} onChange={set('mortgageOriginal')} /></Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Rate %"><Input type="number" step="0.001" value={f.mortgageRate} onChange={set('mortgageRate')} /></Field>
+                <Field label="Payment / mo"><Input type="number" value={f.mortgagePayment} onChange={set('mortgagePayment')} /></Field>
+              </div>
+            </div>
+          </div>
+
+          <Field label="Notes"><Input value={f.notes} onChange={set('notes')} /></Field>
+        </div>
+        <div className="flex items-center justify-between gap-2 border-t border-border pt-3 shrink-0">
+          {onDelete ? <Button variant="ghost" className="text-destructive" onClick={onDelete}><Trash2 className="w-4 h-4 mr-1" />Delete</Button> : <span />}
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={onClose}>Cancel</Button>
+            <Button onClick={submit} disabled={busy}>{busy ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Save'}</Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function PropertyDetailDialog({ property, rows, months, balance, tenants, onSaveTenant, onDeleteTenant, onClose }: {
+  property: Property; rows: { txn: FinanceTransaction; category: CatKey }[]; months: number;
+  balance: number | null; tenants: Tenant[];
+  onSaveTenant: (t: Partial<Tenant> & { propertyId: string }) => Promise<void>;
+  onDeleteTenant: (id: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const s = computeStats(rows);
+  const r = computeReturns(property, s, months, balance);
+  const [adding, setAdding] = useState(false);
+  const [t, setT] = useState<any>({ name: '', monthlyRent: '', leaseStart: '', leaseEnd: '', email: '', phone: '' });
+
+  const txns = rows.slice().sort((a, b) => (a.txn.date < b.txn.date ? 1 : -1));
+
+  return (
+    <Dialog open onOpenChange={(o) => { if (!o) onClose(); }}>
+      <DialogContent className="max-w-3xl w-[95vw] max-h-[90vh] overflow-hidden flex flex-col">
+        <DialogHeader className="shrink-0">
+          <DialogTitle>{property.name}</DialogTitle>
+          <DialogDescription>{property.address || 'No address'}</DialogDescription>
+        </DialogHeader>
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden -mx-1 px-1 space-y-5">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+            <div><p className="text-xs text-muted-foreground">Income</p><p className="font-semibold text-success">{fmt(s.income)}</p></div>
+            <div><p className="text-xs text-muted-foreground">Expenses</p><p className="font-semibold">{fmt(s.expenses)}</p></div>
+            <div><p className="text-xs text-muted-foreground">Net cash flow</p><p className={cn('font-semibold', s.net >= 0 ? 'text-success' : 'text-destructive')}>{fmt(s.net)}</p></div>
+            <div><p className="text-xs text-muted-foreground">NOI (annualized)</p><p className="font-semibold">{fmt(r.annualNoi)}</p></div>
+            <div><p className="text-xs text-muted-foreground">Value</p><p className="font-medium">{property.currentValue != null ? fmt(property.currentValue) : '—'}</p></div>
+            <div><p className="text-xs text-muted-foreground">Mortgage</p><p className="font-medium">{r.balance != null ? fmt(r.balance) : '—'}</p></div>
+            <div><p className="text-xs text-muted-foreground">Equity</p><p className="font-medium">{r.equity != null ? fmt(r.equity) : '—'}</p></div>
+            <div><p className="text-xs text-muted-foreground">Cap / CoC</p><p className="font-medium">{pct(r.capRate)} / {pct(r.cashOnCash)}</p></div>
+          </div>
+
+          <div>
+            <p className="text-xs uppercase tracking-wide font-semibold text-muted-foreground mb-2">Expenses by category</p>
+            <CategoryBars stats={s} />
+          </div>
+
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <p className="text-xs uppercase tracking-wide font-semibold text-muted-foreground flex items-center gap-1.5"><Users className="w-3.5 h-3.5" />Tenants & leases</p>
+              <Button size="sm" variant="outline" onClick={() => setAdding((v) => !v)}>{adding ? 'Cancel' : 'Add tenant'}</Button>
+            </div>
+            {adding && (
+              <div className="rounded-lg border border-border p-3 space-y-2 mb-2">
+                <div className="grid sm:grid-cols-2 gap-2">
+                  <Input placeholder="Tenant name" value={t.name} onChange={(e) => setT({ ...t, name: e.target.value })} />
+                  <Input type="number" placeholder="Monthly rent" value={t.monthlyRent} onChange={(e) => setT({ ...t, monthlyRent: e.target.value })} />
+                  <Input type="date" value={t.leaseStart} onChange={(e) => setT({ ...t, leaseStart: e.target.value })} />
+                  <Input type="date" value={t.leaseEnd} onChange={(e) => setT({ ...t, leaseEnd: e.target.value })} />
+                  <Input placeholder="Email" value={t.email} onChange={(e) => setT({ ...t, email: e.target.value })} />
+                  <Input placeholder="Phone" value={t.phone} onChange={(e) => setT({ ...t, phone: e.target.value })} />
+                </div>
+                <Button size="sm" onClick={async () => {
+                  if (!t.name.trim()) { toast.error('Name required'); return; }
+                  await onSaveTenant({
+                    propertyId: property.id, name: t.name.trim(),
+                    monthlyRent: t.monthlyRent === '' ? null : Number(t.monthlyRent),
+                    leaseStart: t.leaseStart || null, leaseEnd: t.leaseEnd || null,
+                    email: t.email || null, phone: t.phone || null, isActive: true,
+                  });
+                  setT({ name: '', monthlyRent: '', leaseStart: '', leaseEnd: '', email: '', phone: '' });
+                  setAdding(false); toast.success('Tenant added.');
+                }}>Save tenant</Button>
+              </div>
+            )}
+            {tenants.length === 0 ? (
+              <p className="text-sm text-muted-foreground">No tenants yet.</p>
+            ) : (
+              <div className="space-y-1.5">
+                {tenants.map((tn) => {
+                  const expiring = tn.leaseEnd && (new Date(tn.leaseEnd).getTime() - Date.now()) / 86400000 < 60;
+                  return (
+                    <div key={tn.id} className="flex items-center justify-between gap-2 rounded-lg border border-border p-2.5">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium truncate">{tn.name}</p>
+                        <p className="text-xs text-muted-foreground truncate">
+                          {tn.monthlyRent != null ? `${fmt(tn.monthlyRent)}/mo` : 'No rent set'}
+                          {tn.leaseEnd ? ` · lease ends ${format(parseISO(tn.leaseEnd), 'MMM d, yyyy')}` : ''}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        {expiring && <span className="text-xs text-warning flex items-center gap-1"><AlertTriangle className="w-3 h-3" />expiring</span>}
+                        <Button size="sm" variant="ghost" className="px-2" onClick={() => onDeleteTenant(tn.id)} aria-label="Remove tenant">
+                          <Trash2 className="w-4 h-4 text-destructive" />
+                        </Button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div>
+            <p className="text-xs uppercase tracking-wide font-semibold text-muted-foreground mb-2">Transactions ({txns.length})</p>
+            {txns.length === 0 ? <p className="text-sm text-muted-foreground">Nothing in this period.</p> : (
+              <div className="divide-y divide-border/60">
+                {txns.slice(0, 200).map(({ txn, category }) => {
+                  const inflow = isRentIn(txn) || txn.type === 'refund';
+                  return (
+                    <div key={txn.id} className="flex items-center justify-between gap-3 py-2">
+                      <div className="min-w-0">
+                        <p className="text-sm truncate">{txn.description || txn.merchantName}</p>
+                        <p className="text-xs text-muted-foreground">{format(parseISO(txn.date), 'MMM d, yyyy')} · {catLabel(category)}</p>
+                      </div>
+                      <span className={cn('text-sm font-semibold tabular-nums shrink-0', inflow ? 'text-success' : 'text-foreground')}>
+                        {inflow ? '+' : '−'}{fmt(txn.amount, true)}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+}

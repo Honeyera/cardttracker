@@ -1,0 +1,151 @@
+import { FinanceTransaction } from '@/hooks/useFinanceData';
+import { Attribution, Property } from '@/hooks/usePropertyData';
+
+// Finance helpers for the Properties page: payee normalization, Schedule-E-style
+// categories, transaction→property attribution, and per-property P&L / returns.
+
+// Must stay identical to the dashboard's merchantKey so a payee tagged there
+// (Personal/Property/Business) and a property rule here share the same key.
+export function merchantKey(t: { merchantName: string | null; description: string }): string {
+  const name = (t.merchantName ?? '').trim().toLowerCase();
+  if (name) return name;
+  let d = (t.description ?? '').toLowerCase();
+  const zi = d.lastIndexOf('zelle ');
+  if (zi >= 0) d = d.slice(zi + 6);
+  return d.replace(/\*.*/, ' ').replace(/[#\d]{2,}/g, ' ').replace(/[^a-z ]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+}
+
+// Rent/income in = deposits and incoming transfers (tenant Zelle, assistance).
+export const isRentIn = (t: FinanceTransaction) =>
+  t.type === 'income' || (t.type === 'transfer' && (t.category ?? '').startsWith('transfer_in'));
+// Costs out = purchases, fees, and loan/mortgage payments.
+export const isCostOut = (t: FinanceTransaction) =>
+  t.type === 'expense' || t.type === 'payment' || t.type === 'fee';
+
+export type CatKey =
+  | 'rent' | 'other_income'
+  | 'mortgage' | 'tax' | 'insurance' | 'repairs' | 'maintenance' | 'hoa'
+  | 'management' | 'utilities' | 'supplies' | 'legal' | 'capex' | 'other';
+
+export const INCOME_CATEGORIES: { key: CatKey; label: string }[] = [
+  { key: 'rent', label: 'Rent' },
+  { key: 'other_income', label: 'Other income' },
+];
+export const EXPENSE_CATEGORIES: { key: CatKey; label: string }[] = [
+  { key: 'mortgage', label: 'Mortgage' },
+  { key: 'tax', label: 'Property tax' },
+  { key: 'insurance', label: 'Insurance' },
+  { key: 'repairs', label: 'Repairs' },
+  { key: 'maintenance', label: 'Maintenance' },
+  { key: 'hoa', label: 'HOA' },
+  { key: 'management', label: 'Management' },
+  { key: 'utilities', label: 'Utilities' },
+  { key: 'supplies', label: 'Supplies' },
+  { key: 'legal', label: 'Legal & professional' },
+  { key: 'capex', label: 'Capital improvement' },
+  { key: 'other', label: 'Other' },
+];
+export const ALL_CATEGORIES = [...INCOME_CATEGORIES, ...EXPENSE_CATEGORIES];
+export const catLabel = (k: string | null | undefined) =>
+  ALL_CATEGORIES.find((c) => c.key === k)?.label ?? 'Other';
+
+// NOI convention: operating expenses exclude debt service and capital spend.
+const NON_OPERATING = new Set<CatKey>(['mortgage', 'capex']);
+export const isOperating = (k: CatKey) => !NON_OPERATING.has(k);
+
+// Best guess at a category from Plaid's data + the raw description.
+export function deriveCategory(t: FinanceTransaction): CatKey {
+  if (isRentIn(t)) return 'rent';
+  const c = (t.category ?? '').toLowerCase();
+  const d = `${t.description ?? ''} ${t.merchantName ?? ''}`.toLowerCase();
+  if (c.includes('mortgage') || /mortgage|valon|loancare|roundpoint|mr cooper|servicing/.test(d)) return 'mortgage';
+  if (/hoa|homeowner|condo assoc|association/.test(d)) return 'hoa';
+  if (/insur/.test(d) || c.includes('insurance')) return 'insurance';
+  if (/property tax|tax collector|treasurer|municipal|township/.test(d)) return 'tax';
+  if (/home ?depot|lowe'?s|hardware|plumb|electrician|roof|hvac|repair|handyman/.test(d)
+      || c.startsWith('home_improvement')) return 'repairs';
+  if (/lawn|landscap|cleaning|pest|snow|maintenance/.test(d)) return 'maintenance';
+  if (/property manage|management|realty|property mgmt/.test(d)) return 'management';
+  if (c.startsWith('rent_and_utilities') || /water|sewer|electric|utility|pseg|con ed|gas company/.test(d)) return 'utilities';
+  if (/attorney|legal|accountant|cpa|bookkeep/.test(d)) return 'legal';
+  return 'other';
+}
+
+// Which property does this transaction belong to?
+//   string    -> that property id
+//   null      -> explicitly excluded (override says "not a property cost")
+//   undefined -> unassigned; needs tagging
+export function attribute(
+  t: FinanceTransaction,
+  rules: Map<string, Attribution>,
+  overrides: Map<string, Attribution>,
+): { propertyId: string | null | undefined; category: CatKey } {
+  const o = overrides.get(t.id);
+  if (o) return { propertyId: o.propertyId, category: (o.category as CatKey) || deriveCategory(t) };
+  const r = rules.get(merchantKey(t));
+  if (r) return { propertyId: r.propertyId, category: (r.category as CatKey) || deriveCategory(t) };
+  return { propertyId: undefined, category: deriveCategory(t) };
+}
+
+export interface PropertyStats {
+  income: number;
+  expenses: number;
+  net: number;                     // cash flow (income − all expenses)
+  byCategory: Map<CatKey, number>;
+  operatingExpenses: number;
+  noi: number;                     // income − operating expenses
+  txns: FinanceTransaction[];
+}
+
+export function computeStats(rows: { txn: FinanceTransaction; category: CatKey }[]): PropertyStats {
+  const byCategory = new Map<CatKey, number>();
+  let income = 0, expenses = 0, operatingExpenses = 0;
+  for (const { txn, category } of rows) {
+    const amt = txn.amount;
+    if (isRentIn(txn)) {
+      income += amt;
+      byCategory.set(category, (byCategory.get(category) ?? 0) + amt);
+    } else if (isCostOut(txn)) {
+      expenses += amt;
+      if (isOperating(category)) operatingExpenses += amt;
+      byCategory.set(category, (byCategory.get(category) ?? 0) + amt);
+    } else if (txn.type === 'refund') {
+      income += amt;
+      byCategory.set('other_income', (byCategory.get('other_income') ?? 0) + amt);
+    }
+  }
+  return {
+    income, expenses, net: income - expenses,
+    byCategory, operatingExpenses, noi: income - operatingExpenses,
+    txns: rows.map((r) => r.txn),
+  };
+}
+
+// Returns that need the manual figures. `months` is the length of the period
+// being viewed, so we can annualize fairly (e.g. 3 months of data → ×4).
+export function computeReturns(p: Property, s: PropertyStats, months: number, linkedBalance?: number | null) {
+  const annual = months > 0 ? 12 / months : 0;
+  const annualNoi = s.noi * annual;
+  const annualCash = s.net * annual;
+  const balance = linkedBalance ?? p.mortgageBalance ?? null;
+  const equity = p.currentValue != null ? p.currentValue - (balance ?? 0) : null;
+  const capRate = p.currentValue && p.currentValue > 0 ? annualNoi / p.currentValue : null;
+  const invested = p.purchasePrice != null
+    ? Math.max(0, p.purchasePrice - (p.mortgageOriginal ?? 0)) || p.purchasePrice
+    : null;
+  const cashOnCash = invested && invested > 0 ? annualCash / invested : null;
+  const appreciation = p.currentValue != null && p.purchasePrice != null
+    ? p.currentValue - p.purchasePrice : null;
+  return { annualNoi, annualCash, equity, capRate, cashOnCash, balance, appreciation };
+}
+
+// Rent is credited to the month it's *for*: money arriving in the last few days
+// of a month counts toward the next month (gov't assistance often lands early).
+export const ROLL_RENT_DAYS = 10;
+export function rentMonth(t: FinanceTransaction): string {
+  const d = new Date(`${t.date}T00:00:00`);
+  if (!isRentIn(t)) return t.date.slice(0, 7);
+  const dim = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  const base = d.getDate() > dim - ROLL_RENT_DAYS ? new Date(d.getFullYear(), d.getMonth() + 1, 1) : d;
+  return `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, '0')}`;
+}
