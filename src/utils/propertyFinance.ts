@@ -176,7 +176,11 @@ export function computeStats(rows: { txn: FinanceTransaction; category: CatKey }
 // being viewed, so we can annualize fairly (e.g. 3 months of data → ×4).
 export function computeReturns(p: Property, s: PropertyStats, months: number, linkedBalance?: number | null) {
   const annual = months > 0 ? 12 / months : 0;
-  const annualNoi = s.noi * annual;
+  // Escrow (property tax + insurance) is bundled inside the mortgage payment, so
+  // it lands in the non-operating "mortgage" bucket. NOI must still carry it —
+  // otherwise NOI and cap rate come out flattering and wrong.
+  const escrowOperating = (p.mortgageEscrow ?? 0) * months;
+  const annualNoi = (s.noi - escrowOperating) * annual;
   const annualCash = s.net * annual;
   const balance = linkedBalance ?? p.mortgageBalance ?? null;
   const equity = p.currentValue != null ? p.currentValue - (balance ?? 0) : null;

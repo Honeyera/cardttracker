@@ -25,7 +25,7 @@ cross join (values
   ('valon',    '705 Zlotkin Cir',  'mortgage', 1273.26),
   ('valon',    '706 Zlotkin Cir',  'mortgage', 1253.07),
   ('valon',    '410 Brookview Ct', 'mortgage', 1254.34),
-  ('pointe o', '410 Brookview Ct', 'hoa',      null)
+  ('pointe o', '410 Brookview Ct', 'hoa',      386.00)
 ) as v(merchant_key, prop_name, category, amount)
 join public.properties p on p.name = v.prop_name
 where not exists (
