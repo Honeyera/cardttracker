@@ -30,35 +30,66 @@ export const isCostOut = (t: FinanceTransaction) =>
 export const isMoneyOut = (t: FinanceTransaction) =>
   isCostOut(t) || (t.type === 'transfer' && (t.category ?? '').startsWith('transfer_out'));
 
+// Every key here is STORED (property_rules.category, transaction_property.category),
+// so the original 14 keep their exact spelling — renaming one would orphan every
+// row already tagged with it. New subcategories are additive.
 export type CatKey =
   | 'rent' | 'other_income'
   | 'mortgage' | 'tax' | 'insurance' | 'repairs' | 'maintenance' | 'hoa'
-  | 'management' | 'utilities' | 'supplies' | 'legal' | 'capex' | 'other';
+  | 'management' | 'utilities' | 'supplies' | 'legal' | 'capex' | 'other'
+  // Repairs & Maintenance subtree
+  | 'cleaning' | 'painting' | 'electrical' | 'plumbing' | 'hvac' | 'appliance'
+  | 'roof' | 'doors_windows' | 'security_locks' | 'pest' | 'landscaping'
+  | 'pool_spa' | 'snow' | 'permits' | 'labor' | 'consumables'
+  // Non-operating
+  | 'security_deposit' | 'transfers';
 
-export const INCOME_CATEGORIES: { key: CatKey; label: string }[] = [
-  { key: 'rent', label: 'Rent' },
+const RM = 'Repairs & Maintenance';
+
+export const INCOME_CATEGORIES: { key: CatKey; label: string; group?: string }[] = [
+  { key: 'rent', label: 'Rents' },
   { key: 'other_income', label: 'Other income' },
 ];
-export const EXPENSE_CATEGORIES: { key: CatKey; label: string }[] = [
-  { key: 'mortgage', label: 'Mortgage' },
-  { key: 'tax', label: 'Property tax' },
+export const EXPENSE_CATEGORIES: { key: CatKey; label: string; group?: string }[] = [
+  { key: 'mortgage', label: 'Mortgages & Loans' },
+  { key: 'tax', label: 'Taxes' },
   { key: 'insurance', label: 'Insurance' },
-  { key: 'repairs', label: 'Repairs' },
-  { key: 'maintenance', label: 'Maintenance' },
   { key: 'hoa', label: 'HOA' },
-  { key: 'management', label: 'Management' },
+  { key: 'management', label: 'Management Fees' },
+  { key: 'legal', label: 'Legal & Professional' },
   { key: 'utilities', label: 'Utilities' },
-  { key: 'supplies', label: 'Supplies' },
-  { key: 'legal', label: 'Legal & professional' },
-  { key: 'capex', label: 'Capital improvement' },
-  { key: 'other', label: 'Other' },
+  { key: 'maintenance', label: 'General Maintenance', group: RM },
+  { key: 'cleaning', label: 'Cleaning & Janitorial', group: RM },
+  { key: 'painting', label: 'Painting', group: RM },
+  { key: 'electrical', label: 'Electrical Repairs', group: RM },
+  { key: 'plumbing', label: 'Plumbing Repairs', group: RM },
+  { key: 'hvac', label: 'HVAC Repairs', group: RM },
+  { key: 'appliance', label: 'Appliance Repairs', group: RM },
+  { key: 'roof', label: 'Roof Repairs', group: RM },
+  { key: 'doors_windows', label: 'Door & Window Repairs', group: RM },
+  { key: 'repairs', label: 'Other Repairs', group: RM },
+  { key: 'security_locks', label: 'Security, Locks & Keys', group: RM },
+  { key: 'pest', label: 'Pest', group: RM },
+  { key: 'landscaping', label: 'Gardening & Landscaping', group: RM },
+  { key: 'pool_spa', label: 'Pool & Spa', group: RM },
+  { key: 'snow', label: 'Snow Removal', group: RM },
+  { key: 'supplies', label: 'R&M Supplies', group: RM },
+  { key: 'permits', label: 'R&M Permits & Inspections', group: RM },
+  { key: 'labor', label: 'Labor', group: RM },
+  { key: 'consumables', label: 'Linens, Soaps & Consumables', group: RM },
+  { key: 'capex', label: 'Capital Expenses' },
+  { key: 'security_deposit', label: 'Security Deposits' },
+  { key: 'transfers', label: 'Transfers' },
+  { key: 'other', label: 'Admin & Other' },
 ];
 export const ALL_CATEGORIES = [...INCOME_CATEGORIES, ...EXPENSE_CATEGORIES];
 export const catLabel = (k: string | null | undefined) =>
   ALL_CATEGORIES.find((c) => c.key === k)?.label ?? 'Other';
 
 // NOI convention: operating expenses exclude debt service and capital spend.
-const NON_OPERATING = new Set<CatKey>(['mortgage', 'capex']);
+// Security deposits are held money, not income or expense, and a transfer is the
+// owner moving their own cash — neither belongs in NOI.
+const NON_OPERATING = new Set<CatKey>(['mortgage', 'capex', 'security_deposit', 'transfers']);
 export const isOperating = (k: CatKey) => !NON_OPERATING.has(k);
 
 // Best guess at a category from Plaid's data + the raw description.
@@ -70,9 +101,26 @@ export function deriveCategory(t: FinanceTransaction): CatKey {
   if (/hoa|homeowner|condo assoc|association/.test(d)) return 'hoa';
   if (/insur/.test(d) || c.includes('insurance')) return 'insurance';
   if (/property tax|tax collector|treasurer|municipal|township/.test(d)) return 'tax';
-  if (/home ?depot|lowe'?s|hardware|plumb|electrician|roof|hvac|repair|handyman/.test(d)
+  // Specific trades before the generic "repairs" catch-all, so a plumber lands
+  // in Plumbing rather than Other Repairs.
+  if (/plumb|rooter|drain|septic/.test(d)) return 'plumbing';
+  if (/electric(ian|al)/.test(d)) return 'electrical';
+  if (/hvac|furnace|air ?condition|heating|a\/c\b/.test(d)) return 'hvac';
+  if (/roof|gutter/.test(d)) return 'roof';
+  if (/appliance|whirlpool|ge appliance|dishwasher|refrigerat/.test(d)) return 'appliance';
+  if (/paint/.test(d)) return 'painting';
+  if (/window|door|glass/.test(d)) return 'doors_windows';
+  if (/lock|locksmith|\bkeys?\b|alarm|camera/.test(d)) return 'security_locks';
+  if (/pest|exterminat|termite|rodent/.test(d)) return 'pest';
+  if (/lawn|landscap|garden|tree|mulch/.test(d)) return 'landscaping';
+  if (/snow|plow/.test(d)) return 'snow';
+  if (/pool|spa\b/.test(d)) return 'pool_spa';
+  if (/permit|inspect/.test(d)) return 'permits';
+  if (/clean|janitor|maid/.test(d)) return 'cleaning';
+  if (/home ?depot|lowe'?s|hardware|repair|handyman/.test(d)
       || c.startsWith('home_improvement')) return 'repairs';
-  if (/lawn|landscap|cleaning|pest|snow|maintenance/.test(d)) return 'maintenance';
+  if (/maintenance/.test(d)) return 'maintenance';
+  if (/deposit/.test(d) && /security/.test(d)) return 'security_deposit';
   if (/property manage|management|realty|property mgmt/.test(d)) return 'management';
   if (c.startsWith('rent_and_utilities') || /water|sewer|electric|utility|pseg|con ed|gas company/.test(d)) return 'utilities';
   if (/attorney|legal|accountant|cpa|bookkeep/.test(d)) return 'legal';

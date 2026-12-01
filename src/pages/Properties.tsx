@@ -20,7 +20,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 const fmt = (n: number, cents = false) =>
   n.toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 });
@@ -40,10 +40,16 @@ const INCOME_COLOR = { light: '#1baf7a', dark: '#199e70' };
 const CHART_GROUPS: { key: string; label: string; cats: CatKey[]; light: string; dark: string }[] = [
   { key: 'gMortgage', label: 'Mortgages & loans',   cats: ['mortgage'],                        light: '#2a78d6', dark: '#3987e5' },
   { key: 'gHoa',      label: 'HOA',                 cats: ['hoa'],                             light: '#6250d6', dark: '#9085e9' },
-  { key: 'gRepairs',  label: 'Repairs & maint.',    cats: ['repairs', 'maintenance', 'capex'], light: '#e34948', dark: '#e66767' },
+  // Every R&M subcategory charts as one band — 18 separate slices would be
+  // unreadable, and the per-category detail is already in "Where the money goes".
+  { key: 'gRepairs',  label: 'Repairs & maint.',    light: '#e34948', dark: '#e66767',
+    cats: ['repairs', 'maintenance', 'capex', 'cleaning', 'painting', 'electrical', 'plumbing',
+           'hvac', 'appliance', 'roof', 'doors_windows', 'security_locks', 'pest', 'landscaping',
+           'pool_spa', 'snow', 'supplies', 'permits', 'labor', 'consumables'] },
   { key: 'gTaxIns',   label: 'Taxes & insurance',   cats: ['tax', 'insurance'],                light: '#e87ba4', dark: '#d55181' },
   { key: 'gMgmt',     label: 'Management & legal',  cats: ['management', 'legal'],             light: '#eb6834', dark: '#d95926' },
-  { key: 'gOther',    label: 'Admin & other',       cats: ['utilities', 'supplies', 'other'],  light: '#eda100', dark: '#c98500' },
+  { key: 'gOther',    label: 'Admin & other',       light: '#eda100', dark: '#c98500',
+    cats: ['utilities', 'other', 'security_deposit', 'transfers'] },
 ];
 // Per-property identity colour, validated against both surfaces with the dataviz
 // validator (light band L .43-.77, dark .48-.67; worst adjacent CVD dE 17.3).
@@ -679,6 +685,8 @@ export default function Properties() {
           tenants={pd.tenants.filter((t) => t.propertyId === detail.id)}
           onSaveTenant={pd.saveTenant}
           onDeleteTenant={pd.deleteTenant}
+          // Keeps the property, changes only the category.
+          onRecategorize={(txnId, category) => pd.setOverride(txnId, detail.id, category)}
           onClose={() => setDetail(null)}
         />
       )}
@@ -875,6 +883,27 @@ function PropertyCard({ property, hue, rows, months, balance, returns, onOpen, o
   );
 }
 
+// Flat list for the top-level categories, then the Repairs & Maintenance
+// subtree under a single heading — mirrors how the owner's other PM tool reads.
+function CategoryOptions({ inflow }: { inflow: boolean }) {
+  const cats = inflow ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+  const top = cats.filter((c) => !c.group);
+  const groups = [...new Set(cats.filter((c) => c.group).map((c) => c.group as string))];
+  return (
+    <>
+      {top.map((c) => <SelectItem key={c.key} value={c.key}>{c.label}</SelectItem>)}
+      {groups.map((g) => (
+        <SelectGroup key={g}>
+          <SelectLabel className="text-[11px] uppercase tracking-wide text-muted-foreground">{g}</SelectLabel>
+          {cats.filter((c) => c.group === g).map((c) => (
+            <SelectItem key={c.key} value={c.key}>{c.label}</SelectItem>
+          ))}
+        </SelectGroup>
+      ))}
+    </>
+  );
+}
+
 function AssignRow({ txn, category, properties, onAssign, onIgnore, onIgnorePayee }: {
   txn: FinanceTransaction; category: CatKey; properties: Property[];
   onAssign: (propertyId: string, category: CatKey, all: boolean) => void;
@@ -896,10 +925,8 @@ function AssignRow({ txn, category, properties, onAssign, onIgnore, onIgnorePaye
       <div className="flex items-center gap-2 flex-wrap">
         <Select value={cat} onValueChange={(v) => setCat(v as CatKey)}>
           <SelectTrigger className="h-8 w-[150px] text-xs"><SelectValue /></SelectTrigger>
-          <SelectContent>
-            {(inflow ? INCOME_CATEGORIES : EXPENSE_CATEGORIES).map((c) => (
-              <SelectItem key={c.key} value={c.key}>{c.label}</SelectItem>
-            ))}
+          <SelectContent className="max-h-72">
+            <CategoryOptions inflow={inflow} />
           </SelectContent>
         </Select>
         <Select onValueChange={(v) => onAssign(v, cat, true)}>
@@ -1101,11 +1128,12 @@ function PropertyFormDialog({ property, accounts, onClose, onSave, onDelete }: {
   );
 }
 
-function PropertyDetailDialog({ property, rows, months, balance, returns, tenants, onSaveTenant, onDeleteTenant, onClose }: {
+function PropertyDetailDialog({ property, rows, months, balance, returns, tenants, onSaveTenant, onDeleteTenant, onRecategorize, onClose }: {
   property: Property; rows: { txn: FinanceTransaction; category: CatKey }[]; months: number;
   balance: number | null; returns: ReturnType<typeof computeReturns> | null; tenants: Tenant[];
   onSaveTenant: (t: Partial<Tenant> & { propertyId: string }) => Promise<void>;
   onDeleteTenant: (id: string) => Promise<void>;
+  onRecategorize: (txnId: string, category: CatKey) => void;
   onClose: () => void;
 }) {
   const { resolvedTheme } = useTheme();
@@ -1243,7 +1271,19 @@ function PropertyDetailDialog({ property, rows, months, balance, returns, tenant
                     <div key={txn.id} className="flex items-center justify-between gap-3 py-2">
                       <div className="min-w-0">
                         <p className="text-sm truncate">{txn.description || txn.merchantName}</p>
-                        <p className="text-xs text-muted-foreground">{format(parseISO(txn.date), 'MMM d, yyyy')} · {catLabel(category)}</p>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <span className="text-xs text-muted-foreground shrink-0">{format(parseISO(txn.date), 'MMM d, yyyy')}</span>
+                          {/* Re-categorise in place — otherwise a mis-tagged
+                              transaction could never be corrected once assigned. */}
+                          <Select value={category} onValueChange={(v) => onRecategorize(txn.id, v as CatKey)}>
+                            <SelectTrigger className="h-6 w-auto gap-1 border-0 bg-transparent px-1 text-xs text-muted-foreground hover:text-foreground hover:bg-muted focus:ring-0">
+                              <SelectValue>{catLabel(category)}</SelectValue>
+                            </SelectTrigger>
+                            <SelectContent className="max-h-72">
+                              <CategoryOptions inflow={inflow} />
+                            </SelectContent>
+                          </Select>
+                        </div>
                       </div>
                       <span className={cn('text-sm font-semibold tabular-nums shrink-0', inflow ? 'text-success' : 'text-foreground')}>
                         {inflow ? '+' : '−'}{fmt(txn.amount, true)}
