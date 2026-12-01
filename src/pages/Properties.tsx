@@ -15,7 +15,7 @@ import { useFinanceData, FinanceTransaction } from '@/hooks/useFinanceData';
 import { usePropertyData, Property, Tenant } from '@/hooks/usePropertyData';
 import {
   merchantKey, attribute, matchingRules, resolveAmbiguous, computeStats, computeReturns, computePaymentSplit, amortizedBalance, rentMonth,
-  isRentIn, isCostOut, catLabel, EXPENSE_CATEGORIES, INCOME_CATEGORIES, ALL_CATEGORIES, CatKey,
+  isRentIn, isCostOut, isMoneyOut, catLabel, EXPENSE_CATEGORIES, INCOME_CATEGORIES, ALL_CATEGORIES, CatKey,
 } from '@/utils/propertyFinance';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -98,7 +98,7 @@ export default function Properties() {
     const rows = transactions
       .filter((t) => (t.accountId && propertyAccountIds.has(t.accountId))
         || matchingRules(t, pd.rules).length > 0 || pd.overrides.has(t.id))
-      .filter((t) => isRentIn(t) || isCostOut(t) || t.type === 'refund')
+      .filter((t) => isRentIn(t) || isMoneyOut(t) || t.type === 'refund')
       .map((t) => ({ txn: t, ...attribute(t, pd.rules, pd.overrides) }));
     // Spread identical same-day bills (e.g. 3× $275 HOA) one per condo.
     return resolveAmbiguous(rows);
@@ -243,7 +243,7 @@ export default function Properties() {
       const row = m.get(rentMonth(a.txn));
       if (!row) continue;
       if (isRentIn(a.txn) || a.txn.type === 'refund') { row.income += a.txn.amount; row.net += a.txn.amount; }
-      else if (isCostOut(a.txn)) { row[groupFor(a.category)] -= a.txn.amount; row.net -= a.txn.amount; }
+      else if (isMoneyOut(a.txn)) { row[groupFor(a.category)] -= a.txn.amount; row.net -= a.txn.amount; }
     }
     return [...m.values()].map((r) => {
       const o: any = { key: r.key, month: r.month, income: Math.round(r.income), net: Math.round(r.net) };
@@ -274,7 +274,7 @@ export default function Properties() {
     let income = 0, expenses = 0;
     for (const a of monthRows) {
       if (isRentIn(a.txn) || a.txn.type === 'refund') income += a.txn.amount;
-      else if (isCostOut(a.txn)) expenses += a.txn.amount;
+      else if (isMoneyOut(a.txn)) expenses += a.txn.amount;
     }
     return { income, expenses };
   }, [monthRows]);

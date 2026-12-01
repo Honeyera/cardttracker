@@ -22,6 +22,14 @@ export const isRentIn = (t: FinanceTransaction) =>
 export const isCostOut = (t: FinanceTransaction) =>
   t.type === 'expense' || t.type === 'payment' || t.type === 'fee';
 
+// Money leaving the account, INCLUDING outgoing transfers (Zelle to a handyman,
+// a cheque to a contractor, an ATM withdrawal). Those are typed 'transfer', so
+// isCostOut misses them — which made them impossible to tag against a property.
+// They only ever count once the owner assigns them; untagged they just sit in
+// the "Needs a property" inbox like any other candidate.
+export const isMoneyOut = (t: FinanceTransaction) =>
+  isCostOut(t) || (t.type === 'transfer' && (t.category ?? '').startsWith('transfer_out'));
+
 export type CatKey =
   | 'rent' | 'other_income'
   | 'mortgage' | 'tax' | 'insurance' | 'repairs' | 'maintenance' | 'hoa'
@@ -167,7 +175,7 @@ export function computeStats(rows: { txn: FinanceTransaction; category: CatKey }
     if (isRentIn(txn)) {
       income += amt;
       byCategory.set(category, (byCategory.get(category) ?? 0) + amt);
-    } else if (isCostOut(txn)) {
+    } else if (isMoneyOut(txn)) {
       expenses += amt;
       if (isOperating(category)) operatingExpenses += amt;
       byCategory.set(category, (byCategory.get(category) ?? 0) + amt);
