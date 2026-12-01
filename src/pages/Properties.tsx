@@ -24,8 +24,12 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 const fmt = (n: number, cents = false) =>
   n.toLocaleString('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: cents ? 2 : 0 });
 const pct = (n: number | null) => (n == null ? '—' : `${(n * 100).toFixed(1)}%`);
-const curMonth = () => new Date().toISOString().slice(0, 7);
-const isoDaysAgo = (d: number) => new Date(Date.now() - d * 86400000).toISOString().slice(0, 10);
+// LOCAL time, never toISOString(): at 10pm on Nov 30 in US Eastern, UTC is
+// already Dec 1, so toISOString() would put the rent roll a month ahead of the
+// "November 2026" heading beside it — rent looks unpaid for a whole month.
+// rentMonth() in propertyFinance is local too; these must agree.
+const curMonth = () => format(new Date(), 'yyyy-MM');
+const isoDaysAgo = (d: number) => format(new Date(Date.now() - d * 86400000), 'yyyy-MM-dd');
 
 type Period = 'month' | '90d' | 'ytd' | 'all';
 
@@ -371,7 +375,9 @@ export default function Properties() {
             )}
 
             {/* Rent roll */}
-            <Section title="Rent roll" icon={Wallet} subtitle={format(new Date(), 'MMMM yyyy')}>
+            {/* Heading derives from curMonth() so it can never label a different
+                month than the one the figures were computed for. */}
+            <Section title="Rent roll" icon={Wallet} subtitle={format(parseISO(`${curMonth()}-01`), 'MMMM yyyy')}>
               <div className="space-y-2">
                 {rentRoll.map(({ property, expected, received, status, tenants }) => (
                   <div key={property.id} className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
