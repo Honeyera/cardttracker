@@ -13,7 +13,21 @@ import Dashboard from "./pages/Dashboard";
 import Properties from "./pages/Properties";
 import NotFound from "./pages/NotFound";
 
-const queryClient = new QueryClient();
+// The transaction history is ~2k rows and every page re-reads all of it, so the
+// react-query defaults (staleTime 0, refetch on every mount AND window focus)
+// meant a full refetch each time you switched tabs or came back to the browser.
+// A Plaid sync calls invalidateQueries(['finance']) explicitly, so cached data
+// still refreshes the moment it actually changes.
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 5 * 60_000,
+      gcTime: 30 * 60_000,
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
 
 const App = () => (
   <ThemeProvider attribute="class" defaultTheme="light" enableSystem disableTransitionOnChange>

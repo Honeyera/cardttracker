@@ -181,19 +181,42 @@ export function useFinanceData() {
     queryKey: ['finance', 'transactions', user?.id],
     enabled: !!user,
     queryFn: async (): Promise<FinanceTransaction[]> => {
-      // Supabase/PostgREST caps each request at 1000 rows, so page through
-      // until a short page comes back to load the full history.
+      // Supabase/PostgREST caps each request at 1000 rows. Ask for the exact
+      // count alongside the first page so the rest can be fetched in PARALLEL —
+      // walking them sequentially discovered the end one round trip at a time,
+      // which got slow once the TD history import pushed this past 2k rows.
+      //
+      // The secondary sort on id matters: transaction_date alone is not unique
+      // (four mortgages post the same day), and an unstable sort across separate
+      // page requests can duplicate or drop rows at the page boundaries.
       const pageSize = 1000;
-      const rows: any[] = [];
-      for (let offset = 0; offset < 100000; offset += pageSize) {
-        const { data, error } = await db
+      const page = (from: number, count?: 'exact') =>
+        db
           .from('transactions')
-          .select('*')
+          .select('*', count ? { count } : undefined)
           .order('transaction_date', { ascending: false })
-          .range(offset, offset + pageSize - 1);
-        if (error) throw error;
-        rows.push(...(data ?? []));
-        if (!data || data.length < pageSize) break;
+          .order('id', { ascending: false })
+          .range(from, from + pageSize - 1);
+
+      const first = await page(0, 'exact');
+      if (first.error) throw first.error;
+      const rows: any[] = [...(first.data ?? [])];
+      if (first.count == null) {
+        // No count header: fall back to sequential paging rather than assume
+        // one page is the whole history (that would silently hide everything
+        // older than the newest 1000 transactions).
+        for (let offset = pageSize; rows.length === offset; offset += pageSize) {
+          const r = await page(offset);
+          if (r.error) throw r.error;
+          rows.push(...(r.data ?? []));
+        }
+      } else if (first.count > pageSize) {
+        const rest = [];
+        for (let offset = pageSize; offset < first.count; offset += pageSize) rest.push(page(offset));
+        for (const r of await Promise.all(rest)) {
+          if (r.error) throw r.error;
+          rows.push(...(r.data ?? []));
+        }
       }
       return rows.map((t: any) => {
         const description = t.description ?? '';
