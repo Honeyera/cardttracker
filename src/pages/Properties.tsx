@@ -333,7 +333,12 @@ export default function Properties() {
           </div>
         )}
 
-        {pd.properties.length === 0 ? (
+        {/* Properties load before the ~2k transactions do, and an empty list is
+            indistinguishable from "still loading" — without this guard the
+            "Add your first property" empty state flashed on every visit. */}
+        {pd.loading || finLoading ? (
+          <LoadingSkeleton />
+        ) : pd.properties.length === 0 ? (
           <EmptyState onAdd={() => setEditing('new')} />
         ) : (
           <>
@@ -726,6 +731,39 @@ function AssignRow({ txn, category, properties, onAssign, onIgnore }: {
           </SelectContent>
         </Select>
         <Button size="sm" variant="ghost" className="h-8 text-xs text-muted-foreground" onClick={onIgnore}>Not a property cost</Button>
+      </div>
+    </div>
+  );
+}
+
+// Mirrors the real layout (KPI row, rent roll, property cards) so the page
+// doesn't jump around once the data lands.
+function LoadingSkeleton() {
+  return (
+    <div className="space-y-6 animate-pulse" aria-busy="true" aria-label="Loading properties">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="bg-card rounded-2xl border border-border p-4 shadow-sm space-y-2">
+            <div className="h-3 w-20 rounded bg-muted" />
+            <div className="h-6 w-28 rounded bg-muted" />
+          </div>
+        ))}
+      </div>
+      <div className="bg-card rounded-2xl border border-border p-4 shadow-sm space-y-3">
+        <div className="h-4 w-28 rounded bg-muted" />
+        {[0, 1, 2, 3].map((i) => (
+          <div key={i} className="flex items-center justify-between rounded-lg border border-border p-3">
+            <div className="space-y-2">
+              <div className="h-4 w-36 rounded bg-muted" />
+              <div className="h-3 w-24 rounded bg-muted" />
+            </div>
+            <div className="h-4 w-20 rounded bg-muted" />
+          </div>
+        ))}
+      </div>
+      <div className="bg-card rounded-2xl border border-border p-4 shadow-sm space-y-3">
+        <div className="h-4 w-40 rounded bg-muted" />
+        <div className="h-56 w-full rounded bg-muted" />
       </div>
     </div>
   );
