@@ -318,6 +318,17 @@ export default function Properties() {
           </div>
         )}
 
+        {!pd.loading && pd.rules.length === 0 && pd.properties.length > 0 && !pd.rulesError && (
+          <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4">
+            <p className="text-sm font-semibold">No payee rules reached the app.</p>
+            <p className="text-xs text-muted-foreground mt-1">
+              The rules exist in the database but RLS is hiding them, so nothing can be
+              attributed and every total reads $0. Run <code>docs/fix-property-owner.sql</code> in
+              the Supabase SQL editor, then refresh.
+            </p>
+          </div>
+        )}
+
         {pd.properties.length === 0 ? (
           <EmptyState onAdd={() => setEditing('new')} />
         ) : (
@@ -490,7 +501,9 @@ export default function Properties() {
         {/* Unassigned inbox — the tagging workflow */}
         {pd.properties.length > 0 && (
           <Section title="Needs a property" icon={Inbox}
-            subtitle={unassigned.length ? `${unassigned.length} to assign — tagging a payee applies to all its transactions` : 'All caught up'}>
+            subtitle={`${pd.rules.length} payee rules active · ${unassigned.length
+              ? `${unassigned.length} to assign — tagging a payee applies to all its transactions`
+              : 'all caught up'}`}>
             {unassigned.length === 0 ? (
               <p className="text-sm text-muted-foreground flex items-center gap-2 py-2">
                 <CheckCircle2 className="w-4 h-4 text-success" /> Every transaction in this period is assigned.
