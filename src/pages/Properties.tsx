@@ -49,7 +49,7 @@ export default function Properties() {
   const pd = usePropertyData();
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
-  const [period, setPeriod] = useState<Period>('month');
+  const [period, setPeriod] = useState<Period>('ytd');
   const [editing, setEditing] = useState<Property | 'new' | null>(null);
   const [detail, setDetail] = useState<Property | null>(null);
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null); // YYYY-MM from the trend chart
@@ -154,6 +154,27 @@ export default function Properties() {
     }
     return { principal, interest, escrow };
   }, [pd.properties, accounts]);
+
+  // Cap rate / cash-on-cash are ANNUAL measures. Deriving them from whatever
+  // period is selected gives nonsense (a -2% cap rate on the 1st of the month,
+  // because no rent has landed but escrow still counts). Always base them on the
+  // trailing COMPLETE months instead, independent of the period chips.
+  const returnsByProperty = useMemo(() => {
+    const cur = curMonth();
+    const from = new Date();
+    from.setMonth(from.getMonth() - 12);
+    const fromKey = `${from.getFullYear()}-${String(from.getMonth() + 1).padStart(2, '0')}`;
+    const m = new Map<string, ReturnType<typeof computeReturns> | null>();
+    for (const p of pd.properties) {
+      const rows = attributed
+        .filter((a) => a.propertyId === p.id && rentMonth(a.txn) >= fromKey && rentMonth(a.txn) < cur)
+        .map((a) => ({ txn: a.txn, category: a.category }));
+      if (!rows.length) { m.set(p.id, null); continue; }
+      const months = new Set(rows.map((r) => rentMonth(r.txn))).size || 1;
+      m.set(p.id, computeReturns(p, computeStats(rows), months, balanceOf(p)));
+    }
+    return m;
+  }, [pd.properties, attributed, effectiveBalance]);
 
   // Rent roll for the current calendar month.
   const rentRoll = useMemo(() => {
@@ -352,7 +373,7 @@ export default function Properties() {
             <div className="grid gap-4 lg:grid-cols-2">
               {pd.properties.map((p) => (
                 <PropertyCard key={p.id} property={p} rows={byProperty.get(p.id) ?? []}
-                  months={months} balance={balanceOf(p)}
+                  months={months} balance={balanceOf(p)} returns={returnsByProperty.get(p.id) ?? null}
                   onOpen={() => setDetail(p)} onEdit={() => setEditing(p)} />
               ))}
             </div>
@@ -498,6 +519,7 @@ export default function Properties() {
           rows={byProperty.get(detail.id) ?? []}
           months={months}
           balance={balanceOf(detail)}
+          returns={returnsByProperty.get(detail.id) ?? null}
           tenants={pd.tenants.filter((t) => t.propertyId === detail.id)}
           onSaveTenant={pd.saveTenant}
           onDeleteTenant={pd.deleteTenant}
@@ -594,12 +616,15 @@ function CategoryBars({ stats }: { stats: ReturnType<typeof computeStats> }) {
   );
 }
 
-function PropertyCard({ property, rows, months, balance, onOpen, onEdit }: {
+function PropertyCard({ property, rows, months, balance, returns, onOpen, onEdit }: {
   property: Property; rows: { txn: FinanceTransaction; category: CatKey }[];
-  months: number; balance: number | null; onOpen: () => void; onEdit: () => void;
+  months: number; balance: number | null;
+  returns: ReturnType<typeof computeReturns> | null;
+  onOpen: () => void; onEdit: () => void;
 }) {
   const s = computeStats(rows);
-  const r = computeReturns(property, s, months, balance);
+  const equity = property.currentValue != null ? property.currentValue - (balance ?? 0) : null;
+  const r = returns;
   return (
     <div className="bg-card rounded-2xl border border-border p-5 shadow-sm">
       <div className="flex items-start justify-between gap-2">
@@ -623,9 +648,9 @@ function PropertyCard({ property, rows, months, balance, onOpen, onEdit }: {
       </div>
 
       <div className="grid grid-cols-3 gap-2 mt-3 pt-3 border-t border-border text-sm">
-        <div><p className="text-xs text-muted-foreground">Equity</p><p className="font-medium tabular-nums">{r.equity != null ? fmt(r.equity) : '—'}</p></div>
-        <div><p className="text-xs text-muted-foreground">Cap rate</p><p className="font-medium tabular-nums">{pct(r.capRate)}</p></div>
-        <div><p className="text-xs text-muted-foreground">Cash-on-cash</p><p className="font-medium tabular-nums">{pct(r.cashOnCash)}</p></div>
+        <div><p className="text-xs text-muted-foreground">Equity</p><p className="font-medium tabular-nums">{equity != null ? fmt(equity) : '—'}</p></div>
+        <div title="Annualized over the last complete months"><p className="text-xs text-muted-foreground">Cap rate</p><p className="font-medium tabular-nums">{r ? pct(r.capRate) : '—'}</p></div>
+        <div title="Annualized over the last complete months"><p className="text-xs text-muted-foreground">Cash-on-cash</p><p className="font-medium tabular-nums">{r ? pct(r.cashOnCash) : '—'}</p></div>
       </div>
       <button type="button" onClick={onOpen} className="text-xs text-primary hover:underline mt-3">View details & transactions →</button>
     </div>
@@ -820,15 +845,16 @@ function PropertyFormDialog({ property, accounts, onClose, onSave, onDelete }: {
   );
 }
 
-function PropertyDetailDialog({ property, rows, months, balance, tenants, onSaveTenant, onDeleteTenant, onClose }: {
+function PropertyDetailDialog({ property, rows, months, balance, returns, tenants, onSaveTenant, onDeleteTenant, onClose }: {
   property: Property; rows: { txn: FinanceTransaction; category: CatKey }[]; months: number;
-  balance: number | null; tenants: Tenant[];
+  balance: number | null; returns: ReturnType<typeof computeReturns> | null; tenants: Tenant[];
   onSaveTenant: (t: Partial<Tenant> & { propertyId: string }) => Promise<void>;
   onDeleteTenant: (id: string) => Promise<void>;
   onClose: () => void;
 }) {
   const s = computeStats(rows);
-  const r = computeReturns(property, s, months, balance);
+  const r = returns;
+  const equity = property.currentValue != null ? property.currentValue - (balance ?? 0) : null;
   const [adding, setAdding] = useState(false);
   const [t, setT] = useState<any>({ name: '', monthlyRent: '', leaseStart: '', leaseEnd: '', email: '', phone: '' });
 
@@ -846,11 +872,11 @@ function PropertyDetailDialog({ property, rows, months, balance, tenants, onSave
             <div><p className="text-xs text-muted-foreground">Income</p><p className="font-semibold text-success">{fmt(s.income)}</p></div>
             <div><p className="text-xs text-muted-foreground">Expenses</p><p className="font-semibold">{fmt(s.expenses)}</p></div>
             <div><p className="text-xs text-muted-foreground">Net cash flow</p><p className={cn('font-semibold', s.net >= 0 ? 'text-success' : 'text-destructive')}>{fmt(s.net)}</p></div>
-            <div><p className="text-xs text-muted-foreground">NOI (annualized)</p><p className="font-semibold">{fmt(r.annualNoi)}</p></div>
+            <div><p className="text-xs text-muted-foreground">NOI (annualized)</p><p className="font-semibold">{r ? fmt(r.annualNoi) : '—'}</p></div>
             <div><p className="text-xs text-muted-foreground">Value</p><p className="font-medium">{property.currentValue != null ? fmt(property.currentValue) : '—'}</p></div>
-            <div><p className="text-xs text-muted-foreground">Mortgage</p><p className="font-medium">{r.balance != null ? fmt(r.balance) : '—'}</p></div>
-            <div><p className="text-xs text-muted-foreground">Equity</p><p className="font-medium">{r.equity != null ? fmt(r.equity) : '—'}</p></div>
-            <div><p className="text-xs text-muted-foreground">Cap / CoC</p><p className="font-medium">{pct(r.capRate)} / {pct(r.cashOnCash)}</p></div>
+            <div><p className="text-xs text-muted-foreground">Mortgage</p><p className="font-medium">{balance != null ? fmt(balance) : '—'}</p></div>
+            <div><p className="text-xs text-muted-foreground">Equity</p><p className="font-medium">{equity != null ? fmt(equity) : '—'}</p></div>
+            <div title="Annualized over the last complete months"><p className="text-xs text-muted-foreground">Cap / CoC</p><p className="font-medium">{r ? `${pct(r.capRate)} / ${pct(r.cashOnCash)}` : '—'}</p></div>
           </div>
 
           {(() => {
