@@ -6,6 +6,7 @@ import { useTheme } from 'next-themes';
 import {
   Home, ArrowLeft, Plus, Download, Loader2, Pencil, Trash2, AlertTriangle,
   CheckCircle2, TrendingUp, Wallet, Users, Building2, Inbox,
+  PiggyBank, Receipt, Clock, CircleDollarSign, Landmark,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -44,6 +45,19 @@ const CHART_GROUPS: { key: string; label: string; cats: CatKey[]; light: string;
   { key: 'gMgmt',     label: 'Management & legal',  cats: ['management', 'legal'],             light: '#eb6834', dark: '#d95926' },
   { key: 'gOther',    label: 'Admin & other',       cats: ['utilities', 'supplies', 'other'],  light: '#eda100', dark: '#c98500' },
 ];
+// Per-property identity colour, validated against both surfaces with the dataviz
+// validator (light band L .43-.77, dark .48-.67; worst adjacent CVD dE 17.3).
+// Colour follows the PROPERTY, never its position in a filtered list: the hue is
+// keyed to a stable sort of ALL property ids, so hiding a sold unit never
+// repaints the survivors. Past 4 we go neutral rather than cycling hues.
+const PROPERTY_HUES = [
+  { light: '#2a78d6', dark: '#3987e5' },
+  { light: '#1baf7a', dark: '#1aa875' },
+  { light: '#6250d6', dark: '#9085e9' },
+  { light: '#eda100', dark: '#b8840e' },
+];
+const NEUTRAL_HUE = { light: '#8a8f98', dark: '#9aa0aa' };
+
 const groupFor = (c: CatKey) => (CHART_GROUPS.find((g) => g.cats.includes(c)) ?? CHART_GROUPS[CHART_GROUPS.length - 1]).key;
 
 export default function Properties() {
@@ -182,6 +196,17 @@ export default function Properties() {
     }
     return m;
   }, [pd.properties, attributed, effectiveBalance]);
+
+  // Stable id -> hue lookup. Sorting ALL ids (not the filtered/rendered list)
+  // is what keeps a property's colour fixed when the list changes.
+  const hueOf = useMemo(() => {
+    const order = pd.properties.map((p) => p.id).sort();
+    return (id: string) => {
+      const i = order.indexOf(id);
+      const h = i >= 0 && i < PROPERTY_HUES.length ? PROPERTY_HUES[i] : NEUTRAL_HUE;
+      return isDark ? h.dark : h.light;
+    };
+  }, [pd.properties, isDark]);
 
   // Rent roll for the current calendar month.
   const rentRoll = useMemo(() => {
@@ -364,63 +389,119 @@ export default function Properties() {
               </div>
             </div>
 
-            {/* Portfolio KPIs */}
-            <div className="grid gap-3 grid-cols-2 lg:grid-cols-4">
-              <Stat label="Rent collected" value={fmt(portfolio.income)} tone="success"
+            {/* Equity hero. Pulled out of the KPI grid because it's the one
+                number that isn't period-dependent — and giving it its own band
+                keeps the grid below to three comparable, same-period figures. */}
+            <div className="relative overflow-hidden rounded-2xl p-5 sm:p-6 shadow-sm text-white
+              bg-[linear-gradient(135deg,hsl(var(--card-gradient-1)),hsl(var(--card-gradient-4))_55%,hsl(var(--card-gradient-3)))]">
+              <div className="absolute -right-10 -top-14 w-56 h-56 rounded-full bg-white/10 pointer-events-none" />
+              <div className="absolute -right-24 top-16 w-56 h-56 rounded-full bg-white/5 pointer-events-none" />
+              <div className="relative flex flex-wrap items-end justify-between gap-4">
+                <div className="min-w-0">
+                  <p className="text-xs uppercase tracking-wide text-white/70">Total equity</p>
+                  <p className="text-3xl sm:text-4xl font-bold tabular-nums mt-1">{fmt(totals.equity)}</p>
+                  <p className="text-xs text-white/70 mt-1">
+                    {fmt(totals.value)} value − {fmt(totals.debt)} debt
+                  </p>
+                </div>
+                <div className="flex gap-5 sm:gap-7 shrink-0">
+                  <div>
+                    <p className="text-[11px] uppercase tracking-wide text-white/70">Market value</p>
+                    <p className="text-lg font-semibold tabular-nums">{fmt(totals.value)}</p>
+                  </div>
+                  <div>
+                    <p className="text-[11px] uppercase tracking-wide text-white/70">Debt</p>
+                    <p className="text-lg font-semibold tabular-nums">{fmt(totals.debt)}</p>
+                  </div>
+                </div>
+              </div>
+              {totals.value > 0 && (
+                <div className="relative mt-4">
+                  <div className="h-2 rounded-full bg-white/20 overflow-hidden">
+                    <div className="h-full rounded-full bg-white/90 transition-all"
+                      style={{ width: `${Math.max(0, Math.min(100, (totals.equity / totals.value) * 100))}%` }} />
+                  </div>
+                  <p className="text-[11px] text-white/70 mt-1.5">
+                    {Math.round((totals.equity / totals.value) * 100)}% of market value owned outright
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Portfolio KPIs — all three share the selected period */}
+            <div className="grid gap-3 grid-cols-1 sm:grid-cols-3">
+              <Stat label="Rent collected" value={fmt(portfolio.income)} tone="success" icon={PiggyBank}
                 sub={period === 'month' ? `of ${fmt(totals.expected)} expected` : undefined} />
-              <Stat label="Expenses" value={fmt(portfolio.expenses)} tone="warning" />
-              <Stat label="Net cash flow" value={fmt(portfolio.net)} tone={portfolio.net >= 0 ? 'success' : 'danger'} />
-              <Stat label="Total equity" value={fmt(totals.equity)} sub={`${fmt(totals.value)} value − ${fmt(totals.debt)} debt`} />
+              <Stat label="Expenses" value={fmt(portfolio.expenses)} tone="warning" icon={Receipt} />
+              <Stat label="Net cash flow" value={fmt(portfolio.net)} icon={CircleDollarSign}
+                tone={portfolio.net >= 0 ? 'success' : 'danger'} />
             </div>
 
             {/* The part cash flow hides: principal paydown is wealth, not cost. */}
             {portfolioSplit.principal > 0 && (
               <div className="grid gap-3 grid-cols-3">
-                <Stat label="Equity building / mo" value={fmt(portfolioSplit.principal)} tone="success" sub="principal paid down" />
-                <Stat label="Interest / mo" value={fmt(portfolioSplit.interest)} sub="tax deductible" />
-                <Stat label="Escrow / mo" value={fmt(portfolioSplit.escrow)} sub="taxes + insurance" />
+                <Stat label="Equity building / mo" value={fmt(portfolioSplit.principal)} tone="success" icon={TrendingUp} sub="principal paid down" />
+                <Stat label="Interest / mo" value={fmt(portfolioSplit.interest)} icon={Landmark} sub="tax deductible" />
+                <Stat label="Escrow / mo" value={fmt(portfolioSplit.escrow)} icon={Building2} sub="taxes + insurance" />
               </div>
             )}
 
             {/* Rent roll */}
             {/* Heading derives from curMonth() so it can never label a different
                 month than the one the figures were computed for. */}
-            <Section title="Rent roll" icon={Wallet} subtitle={format(parseISO(`${curMonth()}-01`), 'MMMM yyyy')}>
+            <Section title="Rent roll" icon={Wallet} tone="success" subtitle={format(parseISO(`${curMonth()}-01`), 'MMMM yyyy')}>
               <div className="space-y-2">
-                {rentRoll.map(({ property, expected, received, status, tenants }) => (
-                  <div key={property.id} className="flex items-center justify-between gap-3 rounded-lg border border-border p-3">
-                    <div className="min-w-0">
-                      <p className="font-medium truncate">{property.name}</p>
-                      <p className="text-xs text-muted-foreground truncate">
-                        {tenants.length ? tenants.map((t) => t.name).join(', ') : 'No active tenant'}
-                        {property.rentDueDay ? ` · due day ${property.rentDueDay}` : ''}
-                      </p>
+                {rentRoll.map(({ property, expected, received, status, tenants }) => {
+                  const hue = hueOf(property.id);
+                  const pct = expected > 0 ? Math.max(0, Math.min(100, (received / expected) * 100)) : 0;
+                  return (
+                    <div key={property.id}
+                      className="relative overflow-hidden rounded-xl border border-border p-3 pl-4 transition-colors hover:bg-muted/40">
+                      {/* The property's identity colour, same hue it wears everywhere else */}
+                      <span className="absolute left-0 top-0 bottom-0 w-1.5" style={{ background: hue }} />
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-medium truncate">{property.name}</p>
+                          <p className="text-xs text-muted-foreground truncate">
+                            {tenants.length ? tenants.map((t) => t.name).join(', ') : 'No active tenant'}
+                            {property.rentDueDay ? ` · due day ${property.rentDueDay}` : ''}
+                          </p>
+                        </div>
+                        <div className="text-right shrink-0">
+                          <p className="font-semibold tabular-nums">
+                            {fmt(received)} <span className="text-muted-foreground font-normal">/ {fmt(expected)}</span>
+                          </p>
+                          <RentBadge status={status} />
+                        </div>
+                      </div>
+                      {expected > 0 && (
+                        <div className="mt-2.5 h-1.5 rounded-full bg-muted overflow-hidden">
+                          <div className="h-full rounded-full transition-all"
+                            style={{ width: `${pct}%`, background: hue }} />
+                        </div>
+                      )}
                     </div>
-                    <div className="text-right shrink-0">
-                      <p className="font-semibold tabular-nums">{fmt(received)} <span className="text-muted-foreground font-normal">/ {fmt(expected)}</span></p>
-                      <RentBadge status={status} />
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </Section>
 
             {/* Per-property cards */}
             <div className="grid gap-4 lg:grid-cols-2">
               {pd.properties.map((p) => (
-                <PropertyCard key={p.id} property={p} rows={byProperty.get(p.id) ?? []}
+                <PropertyCard key={p.id} property={p} hue={hueOf(p.id)} rows={byProperty.get(p.id) ?? []}
                   months={months} balance={balanceOf(p)} returns={returnsByProperty.get(p.id) ?? null}
                   onOpen={() => setDetail(p)} onEdit={() => setEditing(p)} />
               ))}
             </div>
 
             {/* Expense breakdown */}
-            <Section title="Where the money goes" icon={Building2} subtitle="All properties, this period">
-              <CategoryBars stats={portfolio} />
+            <Section title="Where the money goes" icon={Building2} tone="warning" subtitle="All properties, this period">
+              <CategoryBars stats={portfolio} isDark={isDark} />
             </Section>
 
             {/* Trend */}
-            <Section title="Net cash flow by month" icon={TrendingUp}
+            <Section title="Net cash flow by month" icon={TrendingUp} tone="accent"
               subtitle="Last 12 months · click a month for its transactions">
               <div className="flex items-end gap-8 mb-3">
                 <div>
@@ -514,7 +595,7 @@ export default function Properties() {
 
         {/* Unassigned inbox — the tagging workflow */}
         {pd.properties.length > 0 && (
-          <Section title="Needs a property" icon={Inbox}
+          <Section title="Needs a property" icon={Inbox} tone="primary"
             subtitle={`${pd.rules.length} payee rules active · ${unassigned.length
               ? `${unassigned.length} to assign — tagging a payee applies to all its transactions`
               : 'all caught up'}`}>
@@ -594,13 +675,28 @@ function CashFlowTooltip({ active, payload, label }: any) {
   );
 }
 
-function Section({ title, icon: Icon, subtitle, children }: {
-  title: string; icon: React.ComponentType<{ className?: string }>; subtitle?: string; children: React.ReactNode;
+const TONE_CHIP = {
+  success: 'bg-success/10 text-success',
+  warning: 'bg-warning/10 text-warning',
+  danger: 'bg-destructive/10 text-destructive',
+  accent: 'bg-accent/10 text-accent',
+  primary: 'bg-primary/10 text-primary',
+} as const;
+type Tone = keyof typeof TONE_CHIP;
+
+function Section({ title, icon: Icon, subtitle, tone = 'primary', children }: {
+  title: string; icon: React.ComponentType<{ className?: string }>; subtitle?: string;
+  tone?: Tone; children: React.ReactNode;
 }) {
   return (
     <div className="bg-card rounded-2xl border border-border p-5 shadow-sm">
       <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
-        <h2 className="flex items-center gap-2 font-semibold"><Icon className="w-4 h-4 text-primary" />{title}</h2>
+        <h2 className="flex items-center gap-2.5 font-semibold">
+          <span className={cn('w-8 h-8 rounded-xl grid place-items-center shrink-0', TONE_CHIP[tone])}>
+            <Icon className="w-4 h-4" />
+          </span>
+          {title}
+        </h2>
         {subtitle && <span className="text-xs text-muted-foreground">{subtitle}</span>}
       </div>
       {children}
@@ -608,11 +704,22 @@ function Section({ title, icon: Icon, subtitle, children }: {
   );
 }
 
-function Stat({ label, value, sub, tone }: { label: string; value: string; sub?: string; tone?: 'success' | 'warning' | 'danger' }) {
+function Stat({ label, value, sub, tone, icon: Icon }: {
+  label: string; value: string; sub?: string; tone?: 'success' | 'warning' | 'danger';
+  icon?: React.ComponentType<{ className?: string }>;
+}) {
   return (
     <div className="bg-card rounded-2xl border border-border p-4 shadow-sm">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <p className={cn('text-xl sm:text-2xl font-bold tabular-nums mt-0.5',
+      <div className="flex items-center gap-2">
+        {Icon && (
+          <span className={cn('w-7 h-7 rounded-lg grid place-items-center shrink-0', TONE_CHIP[tone ?? 'primary'])}>
+            <Icon className="w-4 h-4" />
+          </span>
+        )}
+        {/* Label stays in muted ink — the chip beside it carries the colour. */}
+        <p className="text-xs text-muted-foreground">{label}</p>
+      </div>
+      <p className={cn('text-xl sm:text-2xl font-bold tabular-nums mt-2',
         tone === 'success' && 'text-success', tone === 'danger' && 'text-destructive', tone === 'warning' && 'text-warning')}>
         {value}
       </p>
@@ -621,32 +728,50 @@ function Stat({ label, value, sub, tone }: { label: string; value: string; sub?:
   );
 }
 
+// Status is never colour alone — every pill carries an icon and a word, so it
+// still reads in greyscale, in forced-colors mode, and for colourblind viewers.
 function RentBadge({ status }: { status: 'paid' | 'partial' | 'late' | 'due' }) {
   const map = {
-    paid: ['Paid', 'text-success'], partial: ['Partial', 'text-warning'],
-    late: ['Late', 'text-destructive'], due: ['Due', 'text-muted-foreground'],
+    paid: ['Paid', CheckCircle2, 'text-success bg-success/10'],
+    partial: ['Partial', Clock, 'text-warning bg-warning/10'],
+    late: ['Late', AlertTriangle, 'text-destructive bg-destructive/10'],
+    due: ['Due', Clock, 'text-muted-foreground bg-muted'],
   } as const;
-  const [label, cls] = map[status];
-  return <span className={cn('text-xs font-semibold', cls)}>{label}</span>;
+  const [label, Icon, cls] = map[status];
+  return (
+    <span className={cn('inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-semibold mt-1', cls)}>
+      <Icon className="w-3 h-3" />{label}
+    </span>
+  );
 }
 
-function CategoryBars({ stats }: { stats: ReturnType<typeof computeStats> }) {
+function CategoryBars({ stats, isDark }: { stats: ReturnType<typeof computeStats>; isDark: boolean }) {
   const rows = EXPENSE_CATEGORIES
     .map((c) => ({ ...c, amount: stats.byCategory.get(c.key) ?? 0 }))
     .filter((r) => r.amount > 0)
     .sort((a, b) => b.amount - a.amount);
   const max = rows[0]?.amount ?? 1;
   if (!rows.length) return <p className="text-sm text-muted-foreground">No expenses in this period.</p>;
+  // Each bar wears the same hue its group has in the cash-flow chart, so
+  // "Mortgages & loans" is the same blue in both places.
+  const colorFor = (k: CatKey) => {
+    const g = CHART_GROUPS.find((x) => x.key === groupFor(k)) ?? CHART_GROUPS[CHART_GROUPS.length - 1];
+    return isDark ? g.dark : g.light;
+  };
   return (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
       {rows.map((r) => (
         <div key={r.key}>
           <div className="flex items-center justify-between text-sm">
-            <span>{r.label}</span>
+            <span className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ background: colorFor(r.key) }} />
+              {r.label}
+            </span>
             <span className="font-semibold tabular-nums">{fmt(r.amount)}</span>
           </div>
-          <div className="h-1.5 rounded-full bg-muted overflow-hidden mt-1">
-            <div className="h-full rounded-full bg-primary" style={{ width: `${Math.max(2, (r.amount / max) * 100)}%` }} />
+          <div className="h-2 rounded-full bg-muted overflow-hidden mt-1.5">
+            <div className="h-full rounded-full transition-all"
+              style={{ width: `${Math.max(2, (r.amount / max) * 100)}%`, background: colorFor(r.key) }} />
           </div>
         </div>
       ))}
@@ -654,8 +779,8 @@ function CategoryBars({ stats }: { stats: ReturnType<typeof computeStats> }) {
   );
 }
 
-function PropertyCard({ property, rows, months, balance, returns, onOpen, onEdit }: {
-  property: Property; rows: { txn: FinanceTransaction; category: CatKey }[];
+function PropertyCard({ property, hue, rows, months, balance, returns, onOpen, onEdit }: {
+  property: Property; hue: string; rows: { txn: FinanceTransaction; category: CatKey }[];
   months: number; balance: number | null;
   returns: ReturnType<typeof computeReturns> | null;
   onOpen: () => void; onEdit: () => void;
@@ -663,12 +788,22 @@ function PropertyCard({ property, rows, months, balance, returns, onOpen, onEdit
   const s = computeStats(rows);
   const equity = property.currentValue != null ? property.currentValue - (balance ?? 0) : null;
   const r = returns;
+  const ownedPct = property.currentValue && equity != null
+    ? Math.max(0, Math.min(100, (equity / property.currentValue) * 100)) : null;
   return (
-    <div className="bg-card rounded-2xl border border-border p-5 shadow-sm">
+    <div className="relative overflow-hidden bg-card rounded-2xl border border-border p-5 pt-6 shadow-sm transition-shadow hover:shadow-md">
+      {/* Identity stripe — same hue this property wears in the rent roll */}
+      <span className="absolute inset-x-0 top-0 h-1.5" style={{ background: hue }} />
       <div className="flex items-start justify-between gap-2">
-        <button type="button" onClick={onOpen} className="min-w-0 text-left">
-          <p className="font-semibold truncate hover:underline">{property.name}</p>
-          <p className="text-xs text-muted-foreground truncate">{property.address || 'No address'}</p>
+        <button type="button" onClick={onOpen} className="min-w-0 text-left flex items-start gap-2.5">
+          <span className="w-9 h-9 rounded-xl grid place-items-center shrink-0 mt-0.5"
+            style={{ background: `${hue}1f`, color: hue }}>
+            <Home className="w-4 h-4" />
+          </span>
+          <span className="min-w-0">
+            <span className="block font-semibold truncate hover:underline">{property.name}</span>
+            <span className="block text-xs text-muted-foreground truncate">{property.address || 'No address'}</span>
+          </span>
         </button>
         <div className="flex items-center gap-1 shrink-0">
           {property.status !== 'active' && (
@@ -690,6 +825,14 @@ function PropertyCard({ property, rows, months, balance, returns, onOpen, onEdit
         <div title="Annualized over the last complete months"><p className="text-xs text-muted-foreground">Cap rate</p><p className="font-medium tabular-nums">{r ? pct(r.capRate) : '—'}</p></div>
         <div title="Annualized over the last complete months"><p className="text-xs text-muted-foreground">Cash-on-cash</p><p className="font-medium tabular-nums">{r ? pct(r.cashOnCash) : '—'}</p></div>
       </div>
+      {ownedPct != null && (
+        <div className="mt-3">
+          <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+            <div className="h-full rounded-full transition-all" style={{ width: `${ownedPct}%`, background: hue }} />
+          </div>
+          <p className="text-[11px] text-muted-foreground mt-1">{Math.round(ownedPct)}% owned · {fmt(balance ?? 0)} left on the loan</p>
+        </div>
+      )}
       <button type="button" onClick={onOpen} className="text-xs text-primary hover:underline mt-3">View details & transactions →</button>
     </div>
   );
@@ -923,6 +1066,8 @@ function PropertyDetailDialog({ property, rows, months, balance, returns, tenant
   onDeleteTenant: (id: string) => Promise<void>;
   onClose: () => void;
 }) {
+  const { resolvedTheme } = useTheme();
+  const isDark = resolvedTheme === 'dark';
   const s = computeStats(rows);
   const r = returns;
   const equity = property.currentValue != null ? property.currentValue - (balance ?? 0) : null;
@@ -987,7 +1132,7 @@ function PropertyDetailDialog({ property, rows, months, balance, returns, tenant
 
           <div>
             <p className="text-xs uppercase tracking-wide font-semibold text-muted-foreground mb-2">Expenses by category</p>
-            <CategoryBars stats={s} />
+            <CategoryBars stats={s} isDark={isDark} />
           </div>
 
           <div>
