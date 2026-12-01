@@ -4,10 +4,13 @@
 -- no double counting. Idempotent: external_id guard means re-running is a no-op.
 insert into public.transactions
   (user_id, account_id, transaction_date, description, amount, transaction_type, category, external_id, currency, is_pending)
-select o.user_id, a.id, v.d::date, v.descr, v.amt, v.ttype,
+-- Owner comes from the TD account itself, never "(select user_id from accounts
+-- limit 1)": LIMIT 1 without ORDER BY is non-deterministic in Postgres, and a
+-- user_id that doesn't match auth.uid() makes every imported row invisible to
+-- the app under RLS -- silently, with no error.
+select a.user_id, a.id, v.d::date, v.descr, v.amt, v.ttype,
        nullif(v.cat,''), v.ext, 'USD', false
-from (select user_id from public.accounts limit 1) o,
-     (select id from public.accounts where last_four = '5097' limit 1) a,
+from (select id, user_id from public.accounts where last_four = '5097' limit 1) a,
 (values
   ('2026-08-17','VALON PAYMENT',1232.23,'payment','loan_payments_mortgage_payment','tdcsv:20260817:1232.23:e970e387:1'),
   ('2026-08-17','VALON PAYMENT',1208.79,'payment','loan_payments_mortgage_payment','tdcsv:20260817:1208.79:e970e387:1'),
