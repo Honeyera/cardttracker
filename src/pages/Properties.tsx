@@ -53,7 +53,10 @@ export default function Properties() {
   const pd = usePropertyData();
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
-  const [period, setPeriod] = useState<Period>('ytd');
+  // Safe to default to the current month now that cap rate / cash-on-cash are
+  // computed over trailing COMPLETE months rather than the selected period —
+  // early in a month In/Out read low, but the returns no longer go negative.
+  const [period, setPeriod] = useState<Period>('month');
   const [editing, setEditing] = useState<Property | 'new' | null>(null);
   const [detail, setDetail] = useState<Property | null>(null);
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null); // YYYY-MM from the trend chart
