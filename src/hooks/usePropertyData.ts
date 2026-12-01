@@ -128,7 +128,9 @@ export function usePropertyData() {
     enabled: !!user,
     queryFn: async (): Promise<PropertyRule[]> => {
       const { data, error } = await db().from('property_rules').select('merchant_key, property_id, category, amount');
-      if (error) return [];
+      // Don't swallow this: with no rules every transaction silently falls back
+      // to "unassigned", which looks identical to having tagged nothing.
+      if (error) { console.error('[properties] property_rules query failed:', error); throw error; }
       return (data ?? []).map((r: any) => ({
         merchantKey: (r.merchant_key ?? '').toLowerCase(),
         propertyId: r.property_id,
@@ -249,6 +251,7 @@ export function usePropertyData() {
     rules: rulesQuery.data ?? [],
     overrides: overridesQuery.data ?? new Map<string, Attribution>(),
     loading: propertiesQuery.isLoading,
+    rulesError: rulesQuery.error ? String((rulesQuery.error as any)?.message ?? rulesQuery.error) : null,
     refresh,
     saveProperty, deleteProperty,
     saveTenant, deleteTenant,

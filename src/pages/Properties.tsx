@@ -307,6 +307,17 @@ export default function Properties() {
       </header>
 
       <main className="max-w-6xl mx-auto px-4 py-6 space-y-6 pb-safe">
+        {pd.rulesError && (
+          <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-4">
+            <p className="text-sm font-semibold text-destructive">Couldn't load the payee rules — nothing can be attributed.</p>
+            <p className="text-xs text-muted-foreground mt-1 font-mono break-all">{pd.rulesError}</p>
+            <p className="text-xs text-muted-foreground mt-2">
+              If that mentions a missing column, the API's schema cache is stale — run
+              <code className="mx-1">notify pgrst, 'reload schema';</code> in the Supabase SQL editor and refresh.
+            </p>
+          </div>
+        )}
+
         {pd.properties.length === 0 ? (
           <EmptyState onAdd={() => setEditing('new')} />
         ) : (
