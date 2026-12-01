@@ -97,6 +97,8 @@ const mapTenant = (r: any): Tenant => ({
   notes: r.notes ?? null,
 });
 
+const EMPTY_KEYS: string[] = [];
+
 export function usePropertyData() {
   const { user } = useAuth();
   const qc = useQueryClient();
@@ -151,7 +153,42 @@ export function usePropertyData() {
     },
   });
 
+  // Payee patterns the owner never wants to see in the inbox (Acorns, card
+  // payments, groceries). Substring-matched like property_rules. Degrades to an
+  // empty set if setup-ignored-payees.sql hasn't been run, but logs why — a
+  // silent [] here is indistinguishable from "nothing ignored yet".
+  const ignoredQuery = useQuery({
+    queryKey: ['properties', 'ignored', user?.id],
+    enabled: !!user,
+    queryFn: async (): Promise<string[]> => {
+      const { data, error } = await db().from('property_ignored_payees').select('merchant_key');
+      if (error) { console.error('[properties] property_ignored_payees query failed:', error); return []; }
+      return (data ?? []).map((r: any) => (r.merchant_key ?? '').toLowerCase()).filter(Boolean);
+    },
+  });
+
   const refresh = () => qc.invalidateQueries({ queryKey: ['properties'] });
+
+  const ignorePayee = async (merchantKey: string) => {
+    const key = merchantKey.trim().toLowerCase();
+    if (!user || !key) return;
+    const { error } = await db()
+      .from('property_ignored_payees')
+      .upsert({ user_id: user.id, merchant_key: key }, { onConflict: 'user_id,merchant_key' });
+    if (error) throw error;
+    refresh();
+  };
+
+  const unignorePayee = async (merchantKey: string) => {
+    if (!user) return;
+    const { error } = await db()
+      .from('property_ignored_payees')
+      .delete()
+      .eq('user_id', user.id)
+      .eq('merchant_key', merchantKey.toLowerCase());
+    if (error) throw error;
+    refresh();
+  };
 
   const saveProperty = async (p: Partial<Property> & { id?: string }) => {
     const row: Record<string, unknown> = {
@@ -250,6 +287,11 @@ export function usePropertyData() {
     tenants: tenantsQuery.data ?? [],
     rules: rulesQuery.data ?? [],
     overrides: overridesQuery.data ?? new Map<string, Attribution>(),
+    // Stable empty array: a fresh `[]` each render would invalidate every
+    // useMemo downstream that depends on it.
+    ignoredPayees: ignoredQuery.data ?? EMPTY_KEYS,
+    ignorePayee,
+    unignorePayee,
     loading: propertiesQuery.isLoading,
     rulesError: rulesQuery.error ? String((rulesQuery.error as any)?.message ?? rulesQuery.error) : null,
     refresh,

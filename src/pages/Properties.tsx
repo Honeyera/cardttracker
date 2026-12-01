@@ -120,10 +120,21 @@ export default function Properties() {
     return m;
   }, [scoped]);
 
+  // Same substring test the rules use, so an ignored payee keeps matching when
+  // the bank appends a reference number.
+  const isIgnoredPayee = useMemo(() => {
+    const keys = pd.ignoredPayees;
+    return (t: FinanceTransaction) => {
+      if (!keys.length) return false;
+      const hay = `${merchantKey(t)} ${(t.description ?? '').toLowerCase()} ${(t.merchantName ?? '').toLowerCase()}`;
+      return keys.some((k) => hay.includes(k));
+    };
+  }, [pd.ignoredPayees]);
+
   const unassigned = useMemo(
-    () => scoped.filter((a) => a.propertyId === undefined)
+    () => scoped.filter((a) => a.propertyId === undefined && !isIgnoredPayee(a.txn))
       .sort((x, y) => (x.txn.date < y.txn.date ? 1 : -1)),
-    [scoped],
+    [scoped, isIgnoredPayee],
   );
 
   const portfolio = useMemo(
@@ -611,8 +622,34 @@ export default function Properties() {
                       if (all) pd.setRule(merchantKey(a.txn), propertyId, category);
                       else pd.setOverride(a.txn.id, propertyId, category);
                     }}
-                    onIgnore={() => pd.setOverride(a.txn.id, null, null)} />
+                    onIgnore={() => pd.setOverride(a.txn.id, null, null)}
+                    onIgnorePayee={async () => {
+                      const key = merchantKey(a.txn);
+                      await pd.ignorePayee(key);
+                      toast.success(`Ignoring "${key}"`, { description: 'Hidden from this inbox, including future transactions.' });
+                    }} />
                 ))}
+                {unassigned.length > 60 && (
+                  <p className="text-xs text-muted-foreground text-center py-2">
+                    Showing 60 of {unassigned.length}. Assign or ignore some to see the rest.
+                  </p>
+                )}
+              </div>
+            )}
+
+            {pd.ignoredPayees.length > 0 && (
+              <div className="mt-4 pt-3 border-t border-border">
+                <p className="text-xs text-muted-foreground mb-2">
+                  Ignored payees ({pd.ignoredPayees.length}) — click to stop ignoring
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {pd.ignoredPayees.map((k) => (
+                    <button key={k} type="button" onClick={() => pd.unignorePayee(k)}
+                      className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/50 px-2.5 py-1 text-xs hover:bg-muted transition-colors">
+                      {k}<span className="text-muted-foreground">×</span>
+                    </button>
+                  ))}
+                </div>
               </div>
             )}
           </Section>
@@ -838,9 +875,10 @@ function PropertyCard({ property, hue, rows, months, balance, returns, onOpen, o
   );
 }
 
-function AssignRow({ txn, category, properties, onAssign, onIgnore }: {
+function AssignRow({ txn, category, properties, onAssign, onIgnore, onIgnorePayee }: {
   txn: FinanceTransaction; category: CatKey; properties: Property[];
-  onAssign: (propertyId: string, category: CatKey, all: boolean) => void; onIgnore: () => void;
+  onAssign: (propertyId: string, category: CatKey, all: boolean) => void;
+  onIgnore: () => void; onIgnorePayee: () => void;
 }) {
   const [cat, setCat] = useState<CatKey>(category);
   const inflow = isRentIn(txn) || txn.type === 'refund';
@@ -877,6 +915,10 @@ function AssignRow({ txn, category, properties, onAssign, onIgnore }: {
           </SelectContent>
         </Select>
         <Button size="sm" variant="ghost" className="h-8 text-xs text-muted-foreground" onClick={onIgnore}>Not a property cost</Button>
+        <Button size="sm" variant="ghost" className="h-8 text-xs text-muted-foreground"
+          onClick={onIgnorePayee} title={`Hide every transaction matching "${merchantKey(txn)}"`}>
+          Always ignore this payee
+        </Button>
       </div>
     </div>
   );
