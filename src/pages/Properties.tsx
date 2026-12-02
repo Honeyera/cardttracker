@@ -643,20 +643,25 @@ export default function Properties() {
               </div>
             )}
 
+            {/* Collapsed by default: this grows one chip per ignored payee and
+                is only needed when undoing one, so it shouldn't own the bottom
+                of the page. */}
             {pd.ignoredPayees.length > 0 && (
-              <div className="mt-4 pt-3 border-t border-border">
-                <p className="text-xs text-muted-foreground mb-2">
-                  Ignored payees ({pd.ignoredPayees.length}) — click to stop ignoring
-                </p>
-                <div className="flex flex-wrap gap-1.5">
+              <details className="mt-4 pt-3 border-t border-border group">
+                <summary className="text-xs text-muted-foreground cursor-pointer list-none select-none hover:text-foreground transition-colors">
+                  <span className="inline-block transition-transform group-open:rotate-90">›</span>{' '}
+                  {pd.ignoredPayees.length} ignored {pd.ignoredPayees.length === 1 ? 'payee' : 'payees'}
+                </summary>
+                <div className="flex flex-wrap gap-1.5 mt-2">
                   {pd.ignoredPayees.map((k) => (
                     <button key={k} type="button" onClick={() => pd.unignorePayee(k)}
+                      title="Stop ignoring this payee"
                       className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/50 px-2.5 py-1 text-xs hover:bg-muted transition-colors">
                       {k}<span className="text-muted-foreground">×</span>
                     </button>
                   ))}
                 </div>
-              </div>
+              </details>
             )}
           </Section>
         )}
