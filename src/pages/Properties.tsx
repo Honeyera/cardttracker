@@ -77,6 +77,7 @@ export default function Properties() {
   // computed over trailing COMPLETE months rather than the selected period —
   // early in a month In/Out read low, but the returns no longer go negative.
   const [period, setPeriod] = useState<Period>('month');
+  const [propFilter, setPropFilter] = useState<string>('all');
   const [editing, setEditing] = useState<Property | 'new' | null>(null);
   const [detail, setDetail] = useState<Property | null>(null);
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null); // YYYY-MM from the trend chart
@@ -110,10 +111,22 @@ export default function Properties() {
     return resolveAmbiguous(rows);
   }, [transactions, propertyAccountIds, pd.rules, pd.overrides]);
 
+  // The property filter is applied in exactly ONE place; everything downstream
+  // (period stats, rent roll, cards, trend chart) derives from `forProperty`,
+  // so a filtered view can't disagree with itself.
+  const visibleProperties = useMemo(
+    () => (propFilter === 'all' ? pd.properties : pd.properties.filter((p) => p.id === propFilter)),
+    [pd.properties, propFilter],
+  );
+  const forProperty = useMemo(
+    () => (propFilter === 'all' ? attributed : attributed.filter((a) => a.propertyId === propFilter)),
+    [attributed, propFilter],
+  );
+
   const inPeriod = (t: FinanceTransaction) =>
     period === 'month' ? rentMonth(t) === curMonth() : (!periodFrom || t.date >= periodFrom);
 
-  const scoped = useMemo(() => attributed.filter((a) => inPeriod(a.txn)), [attributed, period, periodFrom]);
+  const scoped = useMemo(() => forProperty.filter((a) => inPeriod(a.txn)), [forProperty, period, periodFrom]);
 
   const byProperty = useMemo(() => {
     const m = new Map<string, { txn: FinanceTransaction; category: CatKey }[]>();
@@ -173,25 +186,25 @@ export default function Properties() {
 
   const totals = useMemo(() => {
     let value = 0, debt = 0, expected = 0;
-    for (const p of pd.properties) {
+    for (const p of visibleProperties) {
       if (p.status === 'sold') continue;
       value += p.currentValue ?? 0;
       debt += balanceOf(p) ?? 0;
       expected += p.targetRent ?? 0;
     }
     return { value, debt, equity: value - debt, expected };
-  }, [pd.properties, accounts]);
+  }, [visibleProperties, accounts]);
 
   // Portfolio-wide mortgage split — cash flow alone hides the equity you build.
   const portfolioSplit = useMemo(() => {
     let principal = 0, interest = 0, escrow = 0;
-    for (const p of pd.properties) {
+    for (const p of visibleProperties) {
       if (p.status === 'sold') continue;
       const s = computePaymentSplit(p, balanceOf(p));
       principal += s.principal ?? 0; interest += s.interest ?? 0; escrow += s.escrow ?? 0;
     }
     return { principal, interest, escrow };
-  }, [pd.properties, accounts]);
+  }, [visibleProperties, accounts]);
 
   // Cap rate / cash-on-cash are ANNUAL measures. Deriving them from whatever
   // period is selected gives nonsense (a -2% cap rate on the 1st of the month,
@@ -228,7 +241,7 @@ export default function Properties() {
   // Rent roll for the current calendar month.
   const rentRoll = useMemo(() => {
     const month = curMonth();
-    return pd.properties.filter((p) => p.status !== 'sold').map((p) => {
+    return visibleProperties.filter((p) => p.status !== 'sold').map((p) => {
       const activeTenants = pd.tenants.filter((t) => t.propertyId === p.id && t.isActive);
       const expected = p.targetRent ?? activeTenants.reduce((s, t) => s + (t.monthlyRent ?? 0), 0);
       const received = attributed
@@ -242,7 +255,7 @@ export default function Properties() {
             : today > due ? 'late' : 'due';
       return { property: p, expected, received, status, tenants: activeTenants };
     });
-  }, [pd.properties, pd.tenants, attributed]);
+  }, [visibleProperties, pd.tenants, attributed]);
 
   // Net cash flow by month: income positive, each expense group negative so the
   // bars diverge around zero, plus the net line on top.
@@ -255,7 +268,7 @@ export default function Properties() {
       const k = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
       m.set(k, { key: k, month: format(d, 'MMM yy'), income: 0, net: 0, ...blank() });
     }
-    for (const a of attributed) {
+    for (const a of forProperty) {
       if (typeof a.propertyId !== 'string') continue;
       const row = m.get(rentMonth(a.txn));
       if (!row) continue;
@@ -267,7 +280,7 @@ export default function Properties() {
       for (const g of CHART_GROUPS) o[g.key] = Math.round(r[g.key]);
       return o;
     });
-  }, [attributed]);
+  }, [forProperty]);
 
   // Headline numbers: the last COMPLETE month, and the average across complete
   // months (the current month is partial, so including it would mislead).
@@ -389,10 +402,24 @@ export default function Properties() {
           <>
             {/* Period */}
             <div className="flex items-center justify-between flex-wrap gap-3">
-              <p className="text-sm text-muted-foreground">
-                {pd.properties.filter((p) => p.status !== 'sold').length} active propert
-                {pd.properties.filter((p) => p.status !== 'sold').length === 1 ? 'y' : 'ies'}
-              </p>
+              <Select value={propFilter} onValueChange={setPropFilter}>
+                <SelectTrigger className="h-9 w-[220px] text-sm font-medium">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">
+                    All properties ({pd.properties.filter((p) => p.status !== 'sold').length})
+                  </SelectItem>
+                  {pd.properties.map((p) => (
+                    <SelectItem key={p.id} value={p.id}>
+                      <span className="flex items-center gap-2">
+                        <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ background: hueOf(p.id) }} />
+                        {p.name}
+                      </span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
               <div className="w-full sm:w-auto overflow-x-auto no-scrollbar">
                 <div className="inline-flex items-center gap-1 rounded-xl bg-muted p-1 w-max">
                   {(['month', '90d', 'ytd', 'all'] as Period[]).map((p) => (
@@ -505,7 +532,7 @@ export default function Properties() {
 
             {/* Per-property cards */}
             <div className="grid gap-4 lg:grid-cols-2">
-              {pd.properties.map((p) => (
+              {visibleProperties.map((p) => (
                 <PropertyCard key={p.id} property={p} hue={hueOf(p.id)} rows={byProperty.get(p.id) ?? []}
                   months={months} balance={balanceOf(p)} returns={returnsByProperty.get(p.id) ?? null}
                   onOpen={() => setDetail(p)} onEdit={() => setEditing(p)} />
@@ -610,8 +637,10 @@ export default function Properties() {
           </>
         )}
 
-        {/* Unassigned inbox — the tagging workflow */}
-        {pd.properties.length > 0 && (
+        {/* Unassigned inbox — the tagging workflow. Hidden when filtered to one
+            property: these transactions belong to NO property yet, so under a
+            filter the list is always empty and would read "all caught up". */}
+        {pd.properties.length > 0 && propFilter === 'all' && (
           <Section title="Needs a property" icon={Inbox} tone="primary"
             subtitle={`${pd.rules.length} payee rules active · ${unassigned.length
               ? `${unassigned.length} to assign — tagging a payee applies to all its transactions`
