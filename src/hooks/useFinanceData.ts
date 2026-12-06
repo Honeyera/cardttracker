@@ -135,6 +135,18 @@ const last4 = (lf: string | null | undefined): string => String(lf ?? '').slice(
 // re-link shares them again.
 export const HIDDEN_CARD_LAST4 = new Set(['5004', '9008']);
 
+// Two different Amex cards end in 1002, so last-4 alone can't label them —
+// these rows are pinned by their (stable) database id and win over the
+// last-4 maps below.
+const CARD_OWNER_BY_ID: Record<string, string> = {
+  '5e67716c-96b3-47b1-ba90-c303fb69eb51': 'Leo Mezbizer', // •11002 (HONEYERA)
+  '63379960-1198-4d4e-92df-58623d917bdf': 'Tomer David',  // •61002 (TIDYCUBBIES)
+};
+const CARD_COMPANY_BY_ID: Record<string, string> = {
+  '5e67716c-96b3-47b1-ba90-c303fb69eb51': 'HONEYERA',
+  '63379960-1198-4d4e-92df-58623d917bdf': 'TIDYCUBBIES',
+};
+
 const CARD_OWNER_OVERRIDES: Record<string, string> = {
   '1001': 'Leo Mezbizer',
   '2001': 'Leo Mezbizer',
@@ -144,7 +156,6 @@ const CARD_OWNER_OVERRIDES: Record<string, string> = {
   '1008': 'Tomer David',
   '1007': 'Tomer David',
   '1003': 'Tomer David',
-  '1002': 'Tomer David',
   '0099': 'Tomer David',
 };
 const CARD_COMPANY_OVERRIDES: Record<string, string> = {
@@ -155,7 +166,6 @@ const CARD_COMPANY_OVERRIDES: Record<string, string> = {
   '1008': 'HONEYERA',
   '2001': 'BeeDecor',
   '2005': 'HONEYERA',
-  '1002': 'TIDYCUBBIES',
   '0099': 'HONEYERA',
   '1012': 'HONEYERA',
 };
@@ -246,10 +256,10 @@ export function useFinanceData() {
       return (data ?? []).map((c: any) => ({
         id: c.id,
         name: c.name,
-        companyName: CARD_COMPANY_OVERRIDES[last4(c.last_four)] ?? c.company_name ?? null,
+        companyName: CARD_COMPANY_BY_ID[c.id] ?? CARD_COMPANY_OVERRIDES[last4(c.last_four)] ?? c.company_name ?? null,
         // c.owner_name is a Plaid placeholder (the institution name), so prefer
         // our explicit map and otherwise show nothing rather than the bank name.
-        ownerName: CARD_OWNER_OVERRIDES[last4(c.last_four)] ?? null,
+        ownerName: CARD_OWNER_BY_ID[c.id] ?? CARD_OWNER_OVERRIDES[last4(c.last_four)] ?? null,
         lastFour: c.last_four ?? null,
         color: CARD_COLOR_OVERRIDES[c.last_four] ?? (c.network as CardColor) ?? brandCardColor(c.name, c.company_name),
         creditLimit: num(c.credit_limit),
