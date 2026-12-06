@@ -154,6 +154,12 @@ export const CARD_ID_BY_FIVE_DIGITS: Record<string, string> = {
   '61002': '63379960-1198-4d4e-92df-58623d917bdf', // Tomer (TIDYCUBBIES)
 };
 
+// Reverse of the pin above, used to DISPLAY the full 5-digit ending (Plaid only
+// stores the 4-digit mask, which is ambiguous for the two •1002 cards).
+export const FIVE_DIGITS_BY_CARD_ID: Record<string, string> = Object.fromEntries(
+  Object.entries(CARD_ID_BY_FIVE_DIGITS).map(([digits, id]) => [id, digits]),
+);
+
 const CARD_OWNER_OVERRIDES: Record<string, string> = {
   '1001': 'Leo Mezbizer',
   '2001': 'Leo Mezbizer',
@@ -267,7 +273,7 @@ export function useFinanceData() {
         // c.owner_name is a Plaid placeholder (the institution name), so prefer
         // our explicit map and otherwise show nothing rather than the bank name.
         ownerName: CARD_OWNER_BY_ID[c.id] ?? CARD_OWNER_OVERRIDES[last4(c.last_four)] ?? null,
-        lastFour: c.last_four ?? null,
+        lastFour: FIVE_DIGITS_BY_CARD_ID[c.id] ?? c.last_four ?? null,
         color: CARD_COLOR_OVERRIDES[c.last_four] ?? (c.network as CardColor) ?? brandCardColor(c.name, c.company_name),
         creditLimit: num(c.credit_limit),
         currentBalance: num(c.current_balance),

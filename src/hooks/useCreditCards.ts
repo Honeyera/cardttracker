@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, useCallback } from 'react';
 import { CreditCard } from '@/types/creditCard';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
-import { HIDDEN_CARD_LAST4 } from '@/hooks/useFinanceData';
+import { HIDDEN_CARD_LAST4, FIVE_DIGITS_BY_CARD_ID } from '@/hooks/useFinanceData';
 import { toast } from 'sonner';
 
 const LEGACY_STORAGE_KEY = 'credit-cards';
@@ -37,7 +37,7 @@ function dbToModel(card: DbCard): CreditCard {
     name: card.name,
     companyName: card.company_name ?? undefined,
     ownerName: card.owner_name ?? undefined,
-    lastFiveDigits: card.last_four || '00000',
+    lastFiveDigits: FIVE_DIGITS_BY_CARD_ID[card.id] ?? card.last_four ?? '00000',
     closingDay: card.statement_date || 1,
     dueDay: card.due_date || 15,
     color: (card.network as CreditCard['color']) || 'navy',
