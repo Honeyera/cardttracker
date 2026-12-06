@@ -117,6 +117,11 @@ const ACCOUNT_COMPANY: Record<string, string> = {
   '3609': 'TIDYCUBBIES', // Chase ••3609
 };
 
+// Mapped owner for a card (ID pin first, then last-4) — the DB owner_name is a
+// Plaid placeholder (the institution), so UIs should use this instead.
+export const cardOwnerName = (id: string, lastDigits: string | null | undefined): string | null =>
+  CARD_OWNER_BY_ID[id] ?? CARD_OWNER_OVERRIDES[last4(lastDigits)] ?? null;
+
 // Tile color per card. Plaid doesn't give a brand color, so we derive one from
 // the card/issuer name. To pin a specific card to a specific color, add its
 // last_four here (overrides the brand default).

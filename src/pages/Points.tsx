@@ -71,12 +71,14 @@ const normalizeCardText = (s: string | null | undefined) =>
 function AvailablePointsTile({
   cardName,
   lastFive,
+  owner,
   points,
   updatedAt,
   onSave,
 }: {
   cardName: string;
   lastFive: string;
+  owner: string | null;
   points: number;
   updatedAt: string | null;
   onSave: (val: number) => void;
@@ -108,7 +110,8 @@ function AvailablePointsTile({
   return (
     <div className="bg-background rounded-xl border border-border p-4 flex flex-col gap-1">
       <p className="text-sm font-semibold text-foreground leading-tight truncate">{cardName}</p>
-      <p className="text-xs text-muted-foreground font-mono mb-2">•••• {lastFive}</p>
+      <p className="text-xs text-muted-foreground font-mono">•••• {lastFive}</p>
+      <p className="text-xs text-muted-foreground mb-2 truncate">{owner ?? '—'}</p>
       {editing ? (
         <input
           ref={inputRef}
@@ -694,6 +697,7 @@ export default function Points() {
                     key={card.id}
                     cardName={card.name}
                     lastFive={card.lastFiveDigits}
+                    owner={cardOwnerName(card.id, card.lastFiveDigits)}
                     points={pts}
                     updatedAt={entry?.updated_at ?? null}
                     onSave={(val) => upsertPoints(card.id, val, false, 'manual').then(refreshChangeLog)}
