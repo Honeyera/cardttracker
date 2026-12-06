@@ -6,6 +6,7 @@ import { useCreditCardPoints, PointEntry } from '@/hooks/useCreditCardPoints';
 import { useCreditCards } from '@/hooks/useCreditCards';
 import { useCardAvailablePoints } from '@/hooks/useCardAvailablePoints';
 import { usePointsChangeLog } from '@/hooks/usePointsChangeLog';
+import { cardOwnerName } from '@/hooks/useFinanceData';
 import { AddPointDialog } from '@/components/AddPointDialog';
 import { UploadPointsScreenshotDialog } from '@/components/UploadPointsScreenshotDialog';
 import { UserMenu } from '@/components/UserMenu';
