@@ -11,6 +11,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { CreditCard } from '@/types/creditCard';
 import { AlertTriangle, CheckCircle, ImageIcon, Loader2, Plus, RefreshCw, Upload, X } from 'lucide-react';
 import { toast } from 'sonner';
+import { CARD_ID_BY_FIVE_DIGITS } from '@/hooks/useFinanceData';
 
 interface ParsedPointsCard {
   name: string;
@@ -66,6 +67,13 @@ export function UploadPointsScreenshotDialog({
   const findCard = (parsed: ParsedPointsCard): CreditCard | null => {
     const digits = normalizeDigits(parsed.lastFiveDigits);
     if (digits !== '00000') {
+      // Cards sharing a 4-digit mask (the two •1002s) are resolved by their
+      // full 5-digit ending, pinned to the exact card row.
+      const pinnedId = CARD_ID_BY_FIVE_DIGITS[digits];
+      if (pinnedId) {
+        const pinned = existingCards.find((c) => c.id === pinnedId);
+        if (pinned) return pinned;
+      }
       // Digits present → match ONLY by digits. Never fall back to a name guess:
       // several cards share the name "Business Gold Card", so name-matching an
       // unmatched-by-digits card would wrongly attach it to a different card and

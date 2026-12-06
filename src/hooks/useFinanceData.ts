@@ -147,6 +147,13 @@ const CARD_COMPANY_BY_ID: Record<string, string> = {
   '63379960-1198-4d4e-92df-58623d917bdf': 'TIDYCUBBIES',
 };
 
+// Points screenshots show the full 5-digit Amex ending; the DB only has the
+// 4-digit mask, so the duplicate-1002 cards are resolved via this pin.
+export const CARD_ID_BY_FIVE_DIGITS: Record<string, string> = {
+  '11002': '5e67716c-96b3-47b1-ba90-c303fb69eb51', // Leo (HONEYERA)
+  '61002': '63379960-1198-4d4e-92df-58623d917bdf', // Tomer (TIDYCUBBIES)
+};
+
 const CARD_OWNER_OVERRIDES: Record<string, string> = {
   '1001': 'Leo Mezbizer',
   '2001': 'Leo Mezbizer',
