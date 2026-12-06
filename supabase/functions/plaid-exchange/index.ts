@@ -46,79 +46,58 @@ serve(async (req) => {
     );
     if (error) return json({ error: error.message }, 400);
 
-    // De-dupe re-links: a new link to the same bank gets NEW Plaid account ids,
-    // so the same physical cards/accounts would appear twice. For any OTHER
-    // active item whose accounts share a mask (last-4) with this new link,
-    // RE-POINT the existing card/account rows to the new Plaid ids instead of
-    // deleting them — the row UUIDs survive, so everything hanging off them
-    // (reward points via ON DELETE CASCADE, balance snapshots, manual edits)
-    // is preserved. Old transactions are cleared because the new item re-pulls
-    // the history under new Plaid transaction ids (they would duplicate).
+    // Re-link handling — NEVER destructive. Banks (esp. Amex) only share the
+    // accounts ticked on their consent screen, so a re-link routinely carries a
+    // SUBSET of the login's cards. A card absent from the new link is therefore
+    // "not shared this time", not "closed": leave its row (and transactions,
+    // points, snapshots) completely untouched — it just goes stale until shared
+    // again. Cards that ARE in the new link re-attach to their existing rows by
+    // card number, so row UUIDs (and everything hanging off them) survive.
     const removedOld: string[] = [];
     try {
       const newAccts = await plaid("/accounts/get", { access_token });
-      const newByMask = new Map<string, string>(
-        (newAccts.accounts ?? []).filter((a: any) => a.mask).map((a: any) => [a.mask, a.account_id]),
-      );
+      const linkAccounts: any[] = newAccts.accounts ?? [];
 
+      // 1) Re-attach: for each shared account, find the ONE existing row with
+      //    the same last-4 and re-point it to this link's Plaid id. Covers both
+      //    normal re-links and rows orphaned by earlier partial links. The old
+      //    transactions are cleared because this item re-pulls the history
+      //    under new Plaid transaction ids (they would duplicate).
+      for (const a of linkAccounts) {
+        if (!a.mask) continue;
+        const isCredit = a.type === "credit";
+        const table = isCredit ? "credit_cards" : "accounts";
+        const col = isCredit ? "finance_external_account_id" : "external_id";
+        const { data: rows } = await admin.from(table).select(`id, last_four, ${col}`).eq("last_four", a.mask);
+        if ((rows ?? []).some((r: any) => r[col] === a.account_id)) continue; // already attached
+        const candidates = (rows ?? []).filter((r: any) => r[col] !== a.account_id);
+        if (candidates.length !== 1) continue; // ambiguous or new card — let the sync insert it
+        const upd = await admin.from(table).update({ [col]: a.account_id }).eq("id", candidates[0].id);
+        if (upd.error) continue;
+        await admin.from("transactions").delete().eq(isCredit ? "credit_card_id" : "account_id", candidates[0].id);
+      }
+
+      // 2) Retire superseded CONNECTIONS (any other item sharing a card with
+      //    this link) — only the plaid_items record and the Plaid-side item are
+      //    removed; no data rows are ever deleted here.
+      const newMasks = new Set(linkAccounts.map((a: any) => a.mask).filter(Boolean));
       const { data: others } = await admin
         .from("plaid_items")
         .select("item_id, access_token")
         .neq("item_id", item_id)
         .eq("status", "active");
-
       for (const other of others ?? []) {
-        let oldAccounts: any[] = [];
         try {
           const oa = await plaid("/accounts/get", { access_token: other.access_token });
-          oldAccounts = oa.accounts ?? [];
+          if (!(oa.accounts ?? []).some((x: any) => x.mask && newMasks.has(x.mask))) continue;
         } catch (_) {
           continue; // can't read old item; leave it alone
         }
-        if (!oldAccounts.some((a: any) => a.mask && newByMask.has(a.mask))) continue;
-
-        // This old item is superseded by the new link.
-        const keptCardIds: string[] = [];
-        const keptAcctIds: string[] = [];
-        const dropPlaidIds: string[] = []; // old accounts with no replacement (or remap failed)
-        for (const a of oldAccounts) {
-          const newId = a.mask ? newByMask.get(a.mask) : undefined;
-          if (!newId) { dropPlaidIds.push(a.account_id); continue; }
-          const card = await admin.from("credit_cards")
-            .update({ finance_external_account_id: newId })
-            .eq("finance_external_account_id", a.account_id).select("id");
-          const acct = await admin.from("accounts")
-            .update({ external_id: newId })
-            .eq("external_id", a.account_id).select("id");
-          if (card.error || acct.error) { dropPlaidIds.push(a.account_id); continue; }
-          keptCardIds.push(...(card.data ?? []).map((r: any) => r.id));
-          keptAcctIds.push(...(acct.data ?? []).map((r: any) => r.id));
-        }
-
-        // Clear the superseded transactions (snapshots/points on kept rows stay).
-        if (keptCardIds.length) await admin.from("transactions").delete().in("credit_card_id", keptCardIds);
-        if (keptAcctIds.length) await admin.from("transactions").delete().in("account_id", keptAcctIds);
-
-        // Accounts with no replacement in the new link: remove fully, as before.
-        if (dropPlaidIds.length) {
-          const { data: acctRows } = await admin.from("accounts").select("id").in("external_id", dropPlaidIds);
-          const { data: cardRows } = await admin.from("credit_cards").select("id").in("finance_external_account_id", dropPlaidIds);
-          const aIds = (acctRows ?? []).map((r: any) => r.id);
-          const cIds = (cardRows ?? []).map((r: any) => r.id);
-          if (aIds.length) {
-            await admin.from("transactions").delete().in("account_id", aIds);
-            await admin.from("balance_snapshots").delete().in("account_id", aIds);
-          }
-          if (cIds.length) await admin.from("transactions").delete().in("credit_card_id", cIds);
-          await admin.from("accounts").delete().in("external_id", dropPlaidIds);
-          await admin.from("credit_cards").delete().in("finance_external_account_id", dropPlaidIds);
-        }
-
         try { await plaid("/item/remove", { access_token: other.access_token }); } catch (_) {}
         await admin.from("plaid_items").delete().eq("item_id", other.item_id);
         removedOld.push(other.item_id);
       }
-    } catch (_) { /* de-dupe is best-effort; never block the link */ }
+    } catch (_) { /* best-effort; never block the link */ }
 
     return json({ ok: true, item_id, institution: body.institution?.name ?? null, replaced: removedOld });
   } catch (error) {
