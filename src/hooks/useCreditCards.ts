@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, useCallback } from 'react';
 import { CreditCard } from '@/types/creditCard';
 import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
+import { HIDDEN_CARD_LAST4 } from '@/hooks/useFinanceData';
 import { toast } from 'sonner';
 
 const LEGACY_STORAGE_KEY = 'credit-cards';
@@ -25,6 +26,10 @@ type DbCard = {
   payment_status: string | null;
   updated_at: string | null;
 };
+
+// Personal cards are excluded app-wide (see HIDDEN_CARD_LAST4).
+const visibleModels = (rows: DbCard[]): CreditCard[] =>
+  rows.map(dbToModel).filter((c) => !HIDDEN_CARD_LAST4.has((c.lastFiveDigits || '').slice(-4)));
 
 function dbToModel(card: DbCard): CreditCard {
   return {
@@ -92,7 +97,7 @@ export function useCreditCards() {
       }
 
       const dbCards = (data || []) as unknown as DbCard[];
-      setCards(dbCards.map(dbToModel));
+      setCards(visibleModels(dbCards));
 
       // One-time import from legacy localStorage
       try {
@@ -138,7 +143,7 @@ export function useCreditCards() {
                   .from('credit_cards')
                   .select('*')
                   .order('display_order', { ascending: true });
-                setCards(((refreshed || []) as unknown as DbCard[]).map(dbToModel));
+                setCards(visibleModels((refreshed || []) as unknown as DbCard[]));
               } else {
                 console.error('Error importing legacy cards:', insertError);
                 toast.error('Could not import older cards from this device');

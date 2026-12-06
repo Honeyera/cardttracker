@@ -130,6 +130,11 @@ const CARD_COLOR_OVERRIDES: Record<string, CardColor> = {};
 // company's bank accounts in the Company filter.
 const last4 = (lf: string | null | undefined): string => String(lf ?? '').slice(-4);
 
+// Personal cards excluded from the business dashboard entirely — hidden from
+// tiles, totals, transactions, and the Points page, even if a future Amex
+// re-link shares them again.
+export const HIDDEN_CARD_LAST4 = new Set(['5004', '9008']);
+
 const CARD_OWNER_OVERRIDES: Record<string, string> = {
   '1001': 'Leo Mezbizer',
   '2001': 'Leo Mezbizer',
@@ -341,10 +346,19 @@ export function useFinanceData() {
     },
   });
 
+  // Strip hidden (personal) cards and their transactions from everything the
+  // dashboard consumes.
+  const allCards = cardsQuery.data ?? [];
+  const hiddenCardIds = new Set(
+    allCards.filter((c) => HIDDEN_CARD_LAST4.has(last4(c.lastFour))).map((c) => c.id),
+  );
+
   return {
     accounts: accountsQuery.data ?? [],
-    transactions: transactionsQuery.data ?? [],
-    cards: cardsQuery.data ?? [],
+    transactions: (transactionsQuery.data ?? []).filter(
+      (t) => !t.creditCardId || !hiddenCardIds.has(t.creditCardId),
+    ),
+    cards: allCards.filter((c) => !hiddenCardIds.has(c.id)),
     alerts: alertsQuery.data ?? [],
     forecast: forecastQuery.data ?? [],
     snapshots: snapshotsQuery.data ?? [],
