@@ -58,10 +58,31 @@ serve(async (req) => {
       const newAccts = await plaid("/accounts/get", { access_token });
       const linkAccounts: any[] = newAccts.accounts ?? [];
 
-      // 1) Re-attach: for each shared account, find the ONE existing row with
-      //    the same last-4 and re-point it to this link's Plaid id. Covers both
-      //    normal re-links and rows orphaned by earlier partial links. The old
-      //    transactions are cleared because this item re-pulls the history
+      // Enumerate every OTHER active connection's Plaid account ids up front.
+      // Used both to avoid hijacking a row that belongs to a different login's
+      // card with the SAME last-4 (two Amex cards can end in e.g. 1002), and to
+      // retire superseded connections afterwards.
+      const { data: others } = await admin
+        .from("plaid_items")
+        .select("item_id, access_token")
+        .neq("item_id", item_id)
+        .eq("status", "active");
+      const liveElsewhere = new Set<string>(); // account ids served by other active items
+      const otherItems: { item_id: string; access_token: string; masks: string[] }[] = [];
+      for (const other of others ?? []) {
+        try {
+          const oa = await plaid("/accounts/get", { access_token: other.access_token });
+          const accts = oa.accounts ?? [];
+          for (const x of accts) liveElsewhere.add(x.account_id);
+          otherItems.push({ item_id: other.item_id, access_token: other.access_token, masks: accts.map((x: any) => x.mask).filter(Boolean) });
+        } catch (_) { /* unreadable item: leave it alone and protect nothing */ }
+      }
+
+      // 1) Re-attach: for each shared account, re-point the matching existing
+      //    row (same last-4) to this link's Plaid id — UNLESS that row is
+      //    currently served by another active connection (then it's a different
+      //    physical card sharing the last-4; the sync will insert a new row).
+      //    Old transactions are cleared because this item re-pulls the history
       //    under new Plaid transaction ids (they would duplicate).
       for (const a of linkAccounts) {
         if (!a.mask) continue;
@@ -70,29 +91,25 @@ serve(async (req) => {
         const col = isCredit ? "finance_external_account_id" : "external_id";
         const { data: rows } = await admin.from(table).select(`id, last_four, ${col}`).eq("last_four", a.mask);
         if ((rows ?? []).some((r: any) => r[col] === a.account_id)) continue; // already attached
-        const candidates = (rows ?? []).filter((r: any) => r[col] !== a.account_id);
-        if (candidates.length !== 1) continue; // ambiguous or new card — let the sync insert it
+        const candidates = (rows ?? []).filter(
+          (r: any) => r[col] !== a.account_id && !liveElsewhere.has(r[col]),
+        );
+        if (candidates.length !== 1) continue; // ambiguous or brand-new — let the sync insert it
         const upd = await admin.from(table).update({ [col]: a.account_id }).eq("id", candidates[0].id);
         if (upd.error) continue;
         await admin.from("transactions").delete().eq(isCredit ? "credit_card_id" : "account_id", candidates[0].id);
       }
 
-      // 2) Retire superseded CONNECTIONS (any other item sharing a card with
-      //    this link) — only the plaid_items record and the Plaid-side item are
-      //    removed; no data rows are ever deleted here.
+      // 2) Retire superseded CONNECTIONS — only when the other item's accounts
+      //    are a SUBSET of this link's (a true re-link of the same login). A
+      //    mere last-4 overlap is not enough: a different login can own a card
+      //    with the same ending. Only the plaid_items record and the Plaid-side
+      //    item are removed; no data rows are ever deleted here.
       const newMasks = new Set(linkAccounts.map((a: any) => a.mask).filter(Boolean));
-      const { data: others } = await admin
-        .from("plaid_items")
-        .select("item_id, access_token")
-        .neq("item_id", item_id)
-        .eq("status", "active");
-      for (const other of others ?? []) {
-        try {
-          const oa = await plaid("/accounts/get", { access_token: other.access_token });
-          if (!(oa.accounts ?? []).some((x: any) => x.mask && newMasks.has(x.mask))) continue;
-        } catch (_) {
-          continue; // can't read old item; leave it alone
-        }
+      for (const other of otherItems) {
+        if (other.masks.length === 0) continue;
+        const subset = other.masks.every((m) => newMasks.has(m));
+        if (!subset) continue;
         try { await plaid("/item/remove", { access_token: other.access_token }); } catch (_) {}
         await admin.from("plaid_items").delete().eq("item_id", other.item_id);
         removedOld.push(other.item_id);
