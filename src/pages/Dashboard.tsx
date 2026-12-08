@@ -564,7 +564,14 @@ const Dashboard = () => {
                           </p>
                         </div>
                         <span className={cn('font-semibold whitespace-nowrap', urgent ? 'text-destructive' : 'text-warning')}>
-                          {fmtMoney(c.lastStatementBalance ?? c.currentBalance)}
+                          {(() => {
+                            // What's actually left to pay: statement minus
+                            // payments/credits since it closed (same math as
+                            // the tiles and the Due-in-7-Days total).
+                            const stmt = c.lastStatementBalance ?? 0;
+                            const remaining = Math.max(0, stmt - paidFor(c.id));
+                            return fmtMoney(stmt > 0.005 && remaining > 0.005 ? remaining : (c.lastStatementBalance ?? c.currentBalance));
+                          })()}
                         </span>
                       </AttentionItem>
                     );
