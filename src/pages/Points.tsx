@@ -6,7 +6,8 @@ import { useCreditCardPoints, PointEntry } from '@/hooks/useCreditCardPoints';
 import { useCreditCards } from '@/hooks/useCreditCards';
 import { useCardAvailablePoints } from '@/hooks/useCardAvailablePoints';
 import { usePointsChangeLog } from '@/hooks/usePointsChangeLog';
-import { cardOwnerName } from '@/hooks/useFinanceData';
+import { cardOwnerName, cardDisplayColor } from '@/hooks/useFinanceData';
+import { cardColorClasses, CardColor } from '@/types/creditCard';
 import { AddPointDialog } from '@/components/AddPointDialog';
 import { UploadPointsScreenshotDialog } from '@/components/UploadPointsScreenshotDialog';
 import { UserMenu } from '@/components/UserMenu';
@@ -73,6 +74,7 @@ function AvailablePointsTile({
   cardName,
   lastFive,
   owner,
+  color,
   points,
   updatedAt,
   onSave,
@@ -80,6 +82,7 @@ function AvailablePointsTile({
   cardName: string;
   lastFive: string;
   owner: string | null;
+  color: CardColor;
   points: number;
   updatedAt: string | null;
   onSave: (val: number) => void;
@@ -109,10 +112,14 @@ function AvailablePointsTile({
   };
 
   return (
-    <div className="bg-background rounded-xl border border-border p-4 flex flex-col gap-1">
-      <p className="text-sm font-semibold text-foreground leading-tight truncate">{cardName}</p>
-      <p className="text-xs text-muted-foreground font-mono">•••• {lastFive}</p>
-      <p className="text-xs text-muted-foreground mb-2 truncate">{owner ?? '—'}</p>
+    <div className="bg-background rounded-xl border border-border overflow-hidden flex flex-col">
+      {/* Brand-colored header — same gradient scheme as the dashboard card tiles */}
+      <div className={cn('bg-gradient-to-r px-4 py-2.5 text-white', cardColorClasses[color])}>
+        <p className="text-sm font-semibold leading-tight truncate">{cardName}</p>
+        <p className="text-xs text-white/85 font-mono">•••• {lastFive}</p>
+        <p className="text-xs text-white/75 truncate">{owner ?? '—'}</p>
+      </div>
+      <div className="p-4 flex flex-col gap-1">
       {editing ? (
         <input
           ref={inputRef}
@@ -139,6 +146,7 @@ function AvailablePointsTile({
           Updated {new Date(updatedAt).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
         </p>
       )}
+      </div>
     </div>
   );
 }
@@ -699,6 +707,7 @@ export default function Points() {
                     cardName={card.name}
                     lastFive={card.lastFiveDigits}
                     owner={cardOwnerName(card.id, card.lastFiveDigits)}
+                    color={cardDisplayColor(card.name, card.companyName ?? null, card.lastFiveDigits)}
                     points={pts}
                     updatedAt={entry?.updated_at ?? null}
                     onSave={(val) => upsertPoints(card.id, val, false, 'manual').then(refreshChangeLog)}

@@ -188,6 +188,14 @@ const CARD_COMPANY_OVERRIDES: Record<string, string> = {
   '1012': 'HONEYERA',
 };
 
+// Display color for a card anywhere in the app (same scheme as the dashboard
+// tiles): explicit last-4 pin first, else derived from the card/issuer name.
+export const cardDisplayColor = (
+  name: string | null,
+  company: string | null,
+  lastDigits: string | null | undefined,
+): CardColor => CARD_COLOR_OVERRIDES[last4(lastDigits)] ?? brandCardColor(name, company);
+
 function brandCardColor(name: string | null, company: string | null): CardColor {
   const s = `${name ?? ''} ${company ?? ''}`.toLowerCase();
   if (s.includes('amex') || s.includes('american express') || s.includes('gold') || s.includes('platinum')) return 'gold';
