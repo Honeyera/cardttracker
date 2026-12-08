@@ -144,19 +144,19 @@ export const HIDDEN_CARD_LAST4 = new Set(['5004', '9008']);
 // these rows are pinned by their (stable) database id and win over the
 // last-4 maps below.
 const CARD_OWNER_BY_ID: Record<string, string> = {
-  '5e67716c-96b3-47b1-ba90-c303fb69eb51': 'Leo Mezbizer', // •11002 (HONEYERA)
-  '63379960-1198-4d4e-92df-58623d917bdf': 'Tomer David',  // •61002 (TIDYCUBBIES)
+  '63379960-1198-4d4e-92df-58623d917bdf': 'Leo Mezbizer', // •11002 (HONEYERA)
+  '5e67716c-96b3-47b1-ba90-c303fb69eb51': 'Tomer David',  // •61002 (TIDYCUBBIES)
 };
 const CARD_COMPANY_BY_ID: Record<string, string> = {
-  '5e67716c-96b3-47b1-ba90-c303fb69eb51': 'HONEYERA',
-  '63379960-1198-4d4e-92df-58623d917bdf': 'TIDYCUBBIES',
+  '63379960-1198-4d4e-92df-58623d917bdf': 'HONEYERA',
+  '5e67716c-96b3-47b1-ba90-c303fb69eb51': 'TIDYCUBBIES',
 };
 
 // Points screenshots show the full 5-digit Amex ending; the DB only has the
 // 4-digit mask, so the duplicate-1002 cards are resolved via this pin.
 export const CARD_ID_BY_FIVE_DIGITS: Record<string, string> = {
-  '11002': '5e67716c-96b3-47b1-ba90-c303fb69eb51', // Leo (HONEYERA)
-  '61002': '63379960-1198-4d4e-92df-58623d917bdf', // Tomer (TIDYCUBBIES)
+  '11002': '63379960-1198-4d4e-92df-58623d917bdf', // Leo (HONEYERA)
+  '61002': '5e67716c-96b3-47b1-ba90-c303fb69eb51', // Tomer (TIDYCUBBIES)
 };
 
 // Reverse of the pin above, used to DISPLAY the full 5-digit ending (Plaid only
