@@ -42,6 +42,7 @@ export function ConnectBank({ onSynced }: { onSynced?: () => void }) {
   const [reconnecting, setReconnecting] = useState<string | null>(null);
   const [diag, setDiag] = useState<any[] | null>(null);
   const [diagLoading, setDiagLoading] = useState(false);
+  const [refreshingItem, setRefreshingItem] = useState<string | null>(null);
   // When set, the next Link success is a re-auth (update mode) of this item, not a
   // brand-new connection. A ref so the onSuccess closure always sees the latest.
   const reconnectRef = useRef<string | null>(null);
@@ -184,6 +185,27 @@ export function ConnectBank({ onSynced }: { onSynced?: () => void }) {
     }
   };
 
+  // Ask Plaid to go pull from the bank now; it fetches in the background and
+  // fires a webhook when the data lands, so this returns before anything arrives.
+  const forceRefresh = async (itemId: string, name?: string | null) => {
+    setRefreshingItem(itemId);
+    try {
+      const { data, error } = await supabase.functions.invoke('plaid-manage', {
+        body: { action: 'refresh', item_id: itemId },
+      });
+      const em = await fnError(data, error);
+      if (em) throw new Error(em);
+      toast.success(`Asked Plaid to refresh ${name ?? 'this bank'}`, {
+        description: 'Plaid fetches in the background — re-check feed health in a few minutes, then Sync.',
+        duration: 10000,
+      });
+    } catch (e) {
+      toast.error(`Refresh failed: ${(e as Error).message}`);
+    } finally {
+      setRefreshingItem(null);
+    }
+  };
+
   const loadItems = async () => {
     setItems(null);
     try {
@@ -289,6 +311,18 @@ export function ConnectBank({ onSynced }: { onSynced?: () => void }) {
                           : <><Link2 className="w-4 h-4 mr-1" />Reconnect</>}
                       </Button>
                     )}
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="px-2"
+                      title="Ask Plaid to pull from this bank now"
+                      onClick={() => forceRefresh(it.item_id, it.institution_name)}
+                      disabled={refreshingItem === it.item_id}
+                    >
+                      {refreshingItem === it.item_id
+                        ? <Loader2 className="w-4 h-4 animate-spin" />
+                        : <RefreshCw className="w-4 h-4" />}
+                    </Button>
                     <Button
                       size="sm"
                       variant="ghost"

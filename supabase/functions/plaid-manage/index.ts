@@ -85,6 +85,31 @@ serve(async (req) => {
       return json({ ok: true, items });
     }
 
+    // Force Plaid to pull from the bank NOW instead of waiting for its own
+    // schedule (a few times a day). Plaid answers immediately and fetches in the
+    // background, firing a webhook when the data is ready — so a 200 here means
+    // "refresh queued", not "data available".
+    if (action === "refresh") {
+      if (!body.item_id) return json({ error: "item_id required" }, 400);
+      const { data: it, error } = await admin
+        .from("plaid_items")
+        .select("access_token, institution_name")
+        .eq("item_id", body.item_id)
+        .single();
+      if (error || !it) return json({ error: "Item not found" }, 404);
+      try {
+        await plaid("/transactions/refresh", { access_token: it.access_token });
+        return json({ ok: true, institution: it.institution_name });
+      } catch (e) {
+        const code = (e as any)?.plaid?.error_code;
+        return json({
+          error: code
+            ? `${code}: ${(e as any)?.plaid?.error_message ?? ''}`
+            : String((e as Error)?.message ?? e),
+        }, 502);
+      }
+    }
+
     if (action === "remove") {
       if (!body.item_id) return json({ error: "item_id required" }, 400);
       const { data: item, error } = await admin
