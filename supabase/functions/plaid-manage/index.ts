@@ -51,6 +51,40 @@ serve(async (req) => {
       return json({ ok: true, items });
     }
 
+    // Plaid's OWN view of each item. plaid_items.last_synced_at only says when
+    // WE last called Plaid — it says nothing about when Plaid last successfully
+    // pulled from the bank. An institution can go stale for days while every
+    // sync returns 200 with zero transactions and no error, which is
+    // indistinguishable from "nothing happened in your account".
+    if (action === "diagnose") {
+      const { data, error } = await admin
+        .from("plaid_items")
+        .select("item_id, institution_name, last_synced_at, access_token")
+        .order("institution_name");
+      if (error) return json({ error: error.message }, 500);
+      const items = [];
+      for (const it of data ?? []) {
+        const row: any = {
+          institution_name: it.institution_name,
+          item_id: it.item_id,
+          our_last_sync: it.last_synced_at,
+        };
+        try {
+          const r = await plaid("/item/get", { access_token: it.access_token });
+          const st = r.status?.transactions ?? {};
+          row.plaid_last_successful_update = st.last_successful_update ?? null;
+          row.plaid_last_failed_update = st.last_failed_update ?? null;
+          row.plaid_error = r.item?.error?.error_code ?? null;
+          row.consent_expires_at = r.item?.consent_expiration_time ?? null;
+          row.available_products = r.item?.available_products ?? null;
+        } catch (e) {
+          row.plaid_error = String((e as Error)?.message ?? e);
+        }
+        items.push(row);
+      }
+      return json({ ok: true, items });
+    }
+
     if (action === "remove") {
       if (!body.item_id) return json({ error: "item_id required" }, 400);
       const { data: item, error } = await admin
