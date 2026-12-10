@@ -34,6 +34,18 @@ export interface Property {
   sortOrder: number;
 }
 
+export interface TaxYear {
+  propertyId: string;
+  taxYear: number;
+  mortgageInterest: number | null;
+  propertyTax: number | null;
+  insurance: number | null;
+  landValue: number | null;
+  daysRented: number | null;
+  daysPersonal: number | null;
+  notes: string | null;
+}
+
 export interface Tenant {
   id: string;
   propertyId: string;
@@ -98,6 +110,7 @@ const mapTenant = (r: any): Tenant => ({
 });
 
 const EMPTY_KEYS: string[] = [];
+const EMPTY_TAX_YEARS = new Map<string, TaxYear>();
 
 export function usePropertyData() {
   const { user } = useAuth();
@@ -167,7 +180,48 @@ export function usePropertyData() {
     },
   });
 
+  // Per-property, per-year figures that aren't in the bank feed (Form 1098
+  // interest, escrow-paid tax/insurance, land value). Keyed `propertyId:year`.
+  const taxYearsQuery = useQuery({
+    queryKey: ['properties', 'taxYears', user?.id],
+    enabled: !!user,
+    queryFn: async (): Promise<Map<string, TaxYear>> => {
+      const { data, error } = await db().from('property_tax_year').select('*');
+      if (error) { console.error('[properties] property_tax_year query failed:', error); return new Map(); }
+      return new Map((data ?? []).map((r: any) => [`${r.property_id}:${r.tax_year}`, {
+        propertyId: r.property_id,
+        taxYear: r.tax_year,
+        mortgageInterest: num(r.mortgage_interest),
+        propertyTax: num(r.property_tax),
+        insurance: num(r.insurance),
+        landValue: num(r.land_value),
+        daysRented: r.days_rented ?? null,
+        daysPersonal: r.days_personal ?? null,
+        notes: r.notes ?? null,
+      }]));
+    },
+  });
+
   const refresh = () => qc.invalidateQueries({ queryKey: ['properties'] });
+
+  const saveTaxYear = async (t: Partial<TaxYear> & { propertyId: string; taxYear: number }) => {
+    if (!user) return;
+    const { error } = await db().from('property_tax_year').upsert({
+      user_id: user.id,
+      property_id: t.propertyId,
+      tax_year: t.taxYear,
+      mortgage_interest: t.mortgageInterest ?? null,
+      property_tax: t.propertyTax ?? null,
+      insurance: t.insurance ?? null,
+      land_value: t.landValue ?? null,
+      days_rented: t.daysRented ?? null,
+      days_personal: t.daysPersonal ?? null,
+      notes: t.notes ?? null,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'user_id,property_id,tax_year' });
+    if (error) throw error;
+    refresh();
+  };
 
   const ignorePayee = async (merchantKey: string) => {
     const key = merchantKey.trim().toLowerCase();
@@ -299,5 +353,7 @@ export function usePropertyData() {
     saveTenant, deleteTenant,
     setRule, clearRule,
     setOverride, clearOverride,
+    taxYears: taxYearsQuery.data ?? EMPTY_TAX_YEARS,
+    saveTaxYear,
   };
 }

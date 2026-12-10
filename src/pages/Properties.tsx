@@ -6,7 +6,7 @@ import { useTheme } from 'next-themes';
 import {
   Home, ArrowLeft, Plus, Download, Loader2, Pencil, Trash2, AlertTriangle,
   CheckCircle2, TrendingUp, Wallet, Users, Building2, Inbox,
-  PiggyBank, Receipt, Clock, CircleDollarSign, Landmark,
+  PiggyBank, Receipt, Clock, CircleDollarSign, Landmark, FileText,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
@@ -18,6 +18,7 @@ import {
   isRentIn, isCostOut, isMoneyOut, catLabel, EXPENSE_CATEGORIES, INCOME_CATEGORIES, ALL_CATEGORIES, CatKey,
 } from '@/utils/propertyFinance';
 import { Button } from '@/components/ui/button';
+import TaxReports from '@/components/TaxReports';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -78,6 +79,7 @@ export default function Properties() {
   // early in a month In/Out read low, but the returns no longer go negative.
   const [period, setPeriod] = useState<Period>('month');
   const [propFilter, setPropFilter] = useState<string>('all');
+  const [taxOpen, setTaxOpen] = useState(false);
   const [editing, setEditing] = useState<Property | 'new' | null>(null);
   const [detail, setDetail] = useState<Property | null>(null);
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null); // YYYY-MM from the trend chart
@@ -358,6 +360,9 @@ export default function Properties() {
             <h1 className="text-base sm:text-xl font-bold truncate">Investment Properties</h1>
           </div>
           <div className="flex items-center gap-2 shrink-0">
+            <Button size="sm" variant="outline" onClick={() => setTaxOpen(true)} title="Tax reports">
+              <FileText className="w-4 h-4 sm:mr-1" /><span className="hidden sm:inline">Taxes</span>
+            </Button>
             <Button size="sm" variant="outline" onClick={exportCsv} title="Export CSV">
               <Download className="w-4 h-4" />
             </Button>
@@ -695,6 +700,18 @@ export default function Properties() {
           </Section>
         )}
       </main>
+
+      {taxOpen && (
+        <TaxReports
+          properties={pd.properties}
+          /* Deliberately `attributed`, not `scoped`: tax years are picked inside
+             the dialog and must not inherit the page's period or property chips. */
+          rows={attributed.map((a) => ({ txn: a.txn, propertyId: a.propertyId, category: a.category }))}
+          taxYears={pd.taxYears}
+          onSaveTaxYear={pd.saveTaxYear}
+          onClose={() => setTaxOpen(false)}
+        />
+      )}
 
       {editing && (
         <PropertyFormDialog
