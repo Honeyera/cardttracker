@@ -141,8 +141,19 @@ export function ConnectBank({ onSynced }: { onSynced?: () => void }) {
       const { data, error } = await supabase.functions.invoke('plaid-sync', { body: {} });
       const em = await fnError(data, error);
       if (em) throw new Error(em);
-      const txns = (data.summary ?? []).reduce((n: number, s: any) => n + (s.transactions ?? 0), 0);
-      toast.success(`Synced ${data.items ?? 0} bank(s), ${txns} transactions.`);
+      const summary = data.summary ?? [];
+      const txns = summary.reduce((n: number, s: any) => n + (s.transactions ?? 0), 0);
+      // plaid-sync reports per-item failures in summary[].error and keeps going,
+      // so a bank can be broken for days while the toast still says "Synced".
+      const failed = summary.filter((s: any) => s.error);
+      if (failed.length) {
+        toast.error(`${failed.length} bank(s) failed to sync`, {
+          description: failed.map((s: any) => `${s.institution ?? s.item_id}: ${s.error}`).join('\n'),
+          duration: 15000,
+        });
+      } else {
+        toast.success(`Synced ${data.items ?? 0} bank(s), ${txns} transactions.`);
+      }
       onSynced?.();
     } catch (e) {
       toast.error(`Sync failed: ${(e as Error).message}`);
