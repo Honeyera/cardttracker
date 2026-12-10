@@ -40,6 +40,8 @@ export function ConnectBank({ onSynced }: { onSynced?: () => void }) {
   const [items, setItems] = useState<PlaidItem[] | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const [reconnecting, setReconnecting] = useState<string | null>(null);
+  const [diag, setDiag] = useState<any[] | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
   // When set, the next Link success is a re-auth (update mode) of this item, not a
   // brand-new connection. A ref so the onSuccess closure always sees the latest.
   const reconnectRef = useRef<string | null>(null);
@@ -162,6 +164,22 @@ export function ConnectBank({ onSynced }: { onSynced?: () => void }) {
     }
   };
 
+  // Plaid's own view of each item. plaid_items.last_synced_at only records when
+  // WE called Plaid; it says nothing about when Plaid last pulled from the bank.
+  const runDiagnose = async () => {
+    setDiagLoading(true);
+    try {
+      const { data, error } = await supabase.functions.invoke('plaid-manage', { body: { action: 'diagnose' } });
+      const em = await fnError(data, error);
+      if (em) throw new Error(em);
+      setDiag(data.items ?? []);
+    } catch (e) {
+      toast.error(`Diagnose failed: ${(e as Error).message}`);
+    } finally {
+      setDiagLoading(false);
+    }
+  };
+
   const loadItems = async () => {
     setItems(null);
     try {
@@ -274,6 +292,41 @@ export function ConnectBank({ onSynced }: { onSynced?: () => void }) {
               ))}
             </div>
           )}
+          <div className="mt-3 pt-3 border-t border-border">
+            <Button size="sm" variant="outline" onClick={runDiagnose} disabled={diagLoading}>
+              {diagLoading ? <Loader2 className="w-4 h-4 mr-1 animate-spin" /> : null}
+              Check feed health
+            </Button>
+            {diag && (
+              <div className="mt-3 space-y-2 max-h-64 overflow-y-auto">
+                {diag.map((d) => {
+                  const stale = d.plaid_last_successful_update
+                    && (Date.now() - new Date(d.plaid_last_successful_update).getTime()) > 36 * 3600 * 1000;
+                  return (
+                    <div key={d.item_id} className="rounded-lg border border-border p-2.5 text-xs">
+                      <p className="font-medium flex items-center gap-1.5">
+                        {d.institution_name ?? 'Bank'}
+                        {stale && <span className="text-destructive inline-flex items-center gap-1"><AlertTriangle className="w-3 h-3" />stale</span>}
+                      </p>
+                      <p className="text-muted-foreground">
+                        Plaid last got data:{' '}
+                        <span className={stale ? 'text-destructive font-medium' : ''}>
+                          {d.plaid_last_successful_update ? new Date(d.plaid_last_successful_update).toLocaleString() : '—'}
+                        </span>
+                      </p>
+                      {d.plaid_last_failed_update && (
+                        <p className="text-muted-foreground">Last failed: {new Date(d.plaid_last_failed_update).toLocaleString()}</p>
+                      )}
+                      {d.consent_expires_at && (
+                        <p className="text-muted-foreground">Consent expires: {new Date(d.consent_expires_at).toLocaleString()}</p>
+                      )}
+                      {d.plaid_error && <p className="text-destructive">Error: {d.plaid_error}</p>}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         </DialogContent>
       </Dialog>
     </div>
