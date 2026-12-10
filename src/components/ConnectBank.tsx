@@ -229,10 +229,14 @@ export function ConnectBank({ onSynced }: { onSynced?: () => void }) {
             Manage banks
           </Button>
         </DialogTrigger>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
+        {/* Fixed header, scrolling body: with 7 banks the dialog grew past the
+            viewport and anything below the list (the feed-health panel) was
+            clipped off-screen with no way to reach it. */}
+        <DialogContent className="max-w-lg max-h-[90vh] flex flex-col">
+          <DialogHeader className="shrink-0">
             <DialogTitle>Connected banks</DialogTitle>
           </DialogHeader>
+          <div className="flex-1 min-h-0 overflow-y-auto -mx-1 px-1">
           {items === null ? (
             <div className="flex items-center justify-center py-8">
               <Loader2 className="w-6 h-6 animate-spin text-primary" />
@@ -326,6 +330,7 @@ export function ConnectBank({ onSynced }: { onSynced?: () => void }) {
                 })}
               </div>
             )}
+          </div>
           </div>
         </DialogContent>
       </Dialog>
