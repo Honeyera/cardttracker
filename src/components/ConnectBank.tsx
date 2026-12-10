@@ -130,6 +130,10 @@ export function ConnectBank({ onSynced }: { onSynced?: () => void }) {
       const em = await fnError(data, error);
       if (em) throw new Error(em);
       reconnectRef.current = item.item_id;
+      // Close the (modal) banks dialog FIRST. Radix traps focus and puts
+      // pointer-events:none on the body, so Plaid Link — which mounts outside
+      // the dialog — renders but can't be clicked.
+      setManageOpen(false);
       setLinkToken(data.link_token); // opens Link in update mode (via the effect)
     } catch (e) {
       toast.error(`Could not start reconnect: ${(e as Error).message}`);
