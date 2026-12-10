@@ -270,10 +270,13 @@ export function ConnectBank({ onSynced }: { onSynced?: () => void }) {
                     </p>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    {it.status === 'needs_reauth' && (
+                    {/* Always offered, not just on needs_reauth: a feed can go
+                        stale while Plaid still reports the item healthy, and
+                        re-authenticating is what clears it. */}
+                    {(
                       <Button
                         size="sm"
-                        variant="outline"
+                        variant={it.status === 'needs_reauth' ? 'default' : 'outline'}
                         onClick={() => reconnect(it)}
                         disabled={reconnecting === it.item_id || linkToken != null}
                       >
