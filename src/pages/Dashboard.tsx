@@ -450,12 +450,66 @@ const Dashboard = () => {
   const shownAdSpend = adSpendWarnings.filter(({ card, ad }) => !dismissed.has(adSig(card, ad)));
   const shownAlerts = openAlerts.filter((a) => !dismissed.has(alertSig(a)));
 
+  // Live cash projection, next 45 days — computed from real data on every load.
+  // (Replaces the cashflow_forecast table, which only the retired ChatGPT
+  // pipeline ever wrote and was frozen at its last sync.) Model: start from
+  // today's available cash across bank accounts; subtract each card's REMAINING
+  // statement on its due date; drift daily by the average bank inflow/outflow
+  // of the last 30 days (bank-side only — card spend hits cash via the modeled
+  // statement payments, so it isn't double-counted).
+  const liveForecast = useMemo<ForecastPoint[]>(() => {
+    const DAY = 86_400_000;
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const iso = (d: Date) => d.toISOString().slice(0, 10);
+    const todayIso = iso(today);
+
+    const from = iso(new Date(today.getTime() - 30 * DAY));
+    let inflow30 = 0, outflow30 = 0;
+    for (const t of transactions) {
+      if (!t.accountId || t.date < from || t.date > todayIso) continue;
+      if (t.type === 'income') inflow30 += t.amount;
+      else if (t.type === 'expense' || t.type === 'fee') outflow30 += t.amount;
+    }
+    const dailyIn = inflow30 / 30;
+    const dailyOut = outflow30 / 30;
+
+    // Upcoming card payments: remaining statement, assumed paid on its due date.
+    const dueByDate = new Map<string, number>();
+    for (const c of cards) {
+      const due = resolveDue(c);
+      if (!due) continue;
+      const stmt = c.lastStatementBalance ?? 0;
+      const remaining = Math.max(0, stmt - paidFor(c.id));
+      if (remaining <= 0.005) continue;
+      const ds = iso(due.date);
+      if (ds >= todayIso) dueByDate.set(ds, (dueByDate.get(ds) ?? 0) + remaining);
+    }
+
+    let bal = availableCash;
+    const out: ForecastPoint[] = [];
+    for (let i = 0; i < 45; i++) {
+      const ds = iso(new Date(today.getTime() + i * DAY));
+      if (i > 0) bal += dailyIn - dailyOut;
+      const duePay = dueByDate.get(ds) ?? 0;
+      bal -= duePay;
+      out.push({
+        date: ds,
+        projectedBalance: Math.round(bal * 100) / 100,
+        expectedInflow: Math.round(dailyIn * 100) / 100,
+        expectedOutflow: Math.round((dailyOut + duePay) * 100) / 100,
+        projectedNet: Math.round((dailyIn - dailyOut - duePay) * 100) / 100,
+      });
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [transactions, cards, availableCash, paidTowardStatementByCard]);
+
   // Forecast: lowest projected balance point over the horizon.
   const lowestPoint = useMemo(() => {
-    if (forecast.length === 0) return null;
-    return forecast.reduce((min, p) => (p.projectedBalance < min.projectedBalance ? p : min), forecast[0]);
-  }, [forecast]);
-  const endPoint = forecast.length ? forecast[forecast.length - 1] : null;
+    if (liveForecast.length === 0) return null;
+    return liveForecast.reduce((min, p) => (p.projectedBalance < min.projectedBalance ? p : min), liveForecast[0]);
+  }, [liveForecast]);
+  const endPoint = liveForecast.length ? liveForecast[liveForecast.length - 1] : null;
 
   // Stale-sync detection: warn if data hasn't synced in 2+ days.
   const syncHoursAgo = lastSyncedAt ? (Date.now() - new Date(lastSyncedAt).getTime()) / 3_600_000 : null;
@@ -670,10 +724,10 @@ const Dashboard = () => {
             </div>
 
             {/* Cash projection */}
-            {forecast.length > 0 && (
+            {liveForecast.length > 0 && (
               <div className="bg-card rounded-2xl border border-border p-5">
                 <div className="flex items-center justify-between flex-wrap gap-2 mb-3">
-                  <SectionTitle icon={TrendingUp}>Cash Projection</SectionTitle>
+                  <SectionTitle icon={TrendingUp}>Cash Projection — next 45 days</SectionTitle>
                   <div className="flex items-center gap-4 text-sm">
                     {lowestPoint && (
                       <span className="text-muted-foreground">
@@ -688,7 +742,7 @@ const Dashboard = () => {
                     )}
                   </div>
                 </div>
-                <CashProjectionChart data={forecast} lowest={lowestPoint} />
+                <CashProjectionChart data={liveForecast} lowest={lowestPoint} />
               </div>
             )}
 
