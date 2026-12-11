@@ -360,8 +360,8 @@ export default function Properties() {
             <h1 className="text-base sm:text-xl font-bold truncate">Investment Properties</h1>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <Button size="sm" variant="outline" onClick={() => setTaxOpen(true)} title="Tax reports">
-              <FileText className="w-4 h-4 sm:mr-1" /><span className="hidden sm:inline">Taxes</span>
+            <Button size="sm" variant="outline" onClick={() => setTaxOpen(true)} title="Reports">
+              <FileText className="w-4 h-4 sm:mr-1" /><span className="hidden sm:inline">Reports</span>
             </Button>
             <Button size="sm" variant="outline" onClick={exportCsv} title="Export CSV">
               <Download className="w-4 h-4" />

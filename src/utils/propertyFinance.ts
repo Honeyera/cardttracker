@@ -309,6 +309,57 @@ export function amortizedBalance(p: Property, mortgagePayments: FinanceTransacti
   return bal;
 }
 
+// Per-payment interest / principal / escrow split, for every mortgage payment —
+// not just the current one. Walks the amortisation out from the recorded balance
+// anchor in BOTH directions, because most payments predate the anchor.
+//
+// Forward is the obvious direction. Backward needs algebra: a payment's
+// principal depends on the balance BEFORE it, which is what we're solving for.
+//   principal = payment - escrow - before*r   and   after = before - principal
+//   => before = (after + payment - escrow) / (1 + r)
+//
+// Returns a Map keyed by transaction id. Falls back to escrow-only (interest and
+// principal unknown) when the loan has no rate or balance recorded.
+export function paymentSplits(
+  p: Property,
+  mortgagePayments: FinanceTransaction[],
+): Map<string, { interest: number; principal: number; escrow: number }> {
+  const out = new Map<string, { interest: number; principal: number; escrow: number }>();
+  const escrow = p.mortgageEscrow ?? 0;
+  const anchor = p.mortgageBalance;
+  const anchorDate = p.mortgageBalanceDate;
+
+  if (anchor == null || p.mortgageRate == null || !anchorDate) {
+    for (const t of mortgagePayments) {
+      out.set(t.id, { interest: 0, principal: Math.max(0, t.amount - escrow), escrow });
+    }
+    return out;
+  }
+
+  const r = p.mortgageRate / 100 / 12;
+  const sorted = [...mortgagePayments].sort((a, b) => (a.date < b.date ? -1 : 1));
+  const after = sorted.filter((t) => t.date > anchorDate);
+  const before = sorted.filter((t) => t.date <= anchorDate).reverse(); // newest first
+
+  let bal = anchor;
+  for (const t of after) {
+    const interest = bal * r;
+    const principal = Math.max(0, (t.amount - escrow) - interest);
+    out.set(t.id, { interest, principal, escrow });
+    bal = Math.max(0, bal - principal);
+  }
+
+  bal = anchor;
+  for (const t of before) {
+    const balBefore = (bal + t.amount - escrow) / (1 + r);
+    const interest = balBefore * r;
+    const principal = Math.max(0, (t.amount - escrow) - interest);
+    out.set(t.id, { interest, principal, escrow });
+    bal = balBefore;
+  }
+  return out;
+}
+
 // Rent is credited to the month it's *for*: money arriving in the last few days
 // of a month counts toward the next month (gov't assistance often lands early).
 export const ROLL_RENT_DAYS = 10;

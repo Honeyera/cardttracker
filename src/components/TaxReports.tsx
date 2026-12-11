@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { format, parseISO } from 'date-fns';
 import { Download, FileText, Users, Building2, AlertTriangle } from 'lucide-react';
+import CashFlowStatement from '@/components/CashFlowStatement';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -62,7 +63,7 @@ export default function TaxReports({ properties, rows, taxYears, onSaveTaxYear, 
   }, [rows]);
 
   const [year, setYear] = useState<number>(years[0]);
-  const [tab, setTab] = useState<'schedule-e' | 'vendors' | 'inputs'>('schedule-e');
+  const [tab, setTab] = useState<'cashflow' | 'schedule-e' | 'vendors' | 'inputs'>('cashflow');
 
   // Cash basis: a transaction counts in the year it was PAID or RECEIVED, so
   // this keys off txn.date, never rentMonth (which shifts late-month rent into
@@ -195,20 +196,20 @@ export default function TaxReports({ properties, rows, taxYears, onSaveTaxYear, 
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-4xl max-h-[92vh] flex flex-col">
+      <DialogContent className="max-w-6xl max-h-[92vh] flex flex-col">
         <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-center gap-2">
-            <FileText className="w-5 h-5 text-primary" /> Tax reports
+            <FileText className="w-5 h-5 text-primary" /> Reports
           </DialogTitle>
           <DialogDescription>
-            Schedule E (Form 1040) worksheet, 1099-NEC candidates and depreciation.
-            Figures are a starting point for your CPA, not filed tax advice.
+            Monthly cash flow, Schedule E (Form 1040) worksheet, 1099-NEC candidates and depreciation.
+            Tax figures are a starting point for your CPA, not filed tax advice.
           </DialogDescription>
         </DialogHeader>
 
         <div className="shrink-0 flex items-center justify-between gap-3 flex-wrap">
           <div className="inline-flex items-center gap-1 rounded-xl bg-muted p-1">
-            {([['schedule-e', 'Schedule E'], ['vendors', '1099 vendors'], ['inputs', 'Tax inputs']] as const).map(([k, label]) => (
+            {([['cashflow', 'Cash flow'], ['schedule-e', 'Schedule E'], ['vendors', '1099 vendors'], ['inputs', 'Tax inputs']] as const).map(([k, label]) => (
               <button key={k} type="button" onClick={() => setTab(k)}
                 className={cn('px-3 h-8 rounded-lg text-sm font-medium transition-colors',
                   tab === k ? 'bg-card text-foreground shadow-sm' : 'text-muted-foreground hover:text-foreground')}>
@@ -216,7 +217,7 @@ export default function TaxReports({ properties, rows, taxYears, onSaveTaxYear, 
               </button>
             ))}
           </div>
-          <div className="inline-flex items-center gap-1 rounded-xl bg-muted p-1">
+          <div className={cn('inline-flex items-center gap-1 rounded-xl bg-muted p-1', tab === 'cashflow' && 'hidden')}>
             {years.slice(0, 4).map((y) => (
               <button key={y} type="button" onClick={() => setYear(y)}
                 className={cn('px-3 h-8 rounded-lg text-sm font-medium transition-colors',
@@ -228,6 +229,8 @@ export default function TaxReports({ properties, rows, taxYears, onSaveTaxYear, 
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto mt-3 -mx-1 px-1 space-y-4">
+          {tab === 'cashflow' && <CashFlowStatement properties={properties} rows={rows} />}
+
           {tab === 'schedule-e' && (
             <>
               {warnings.length > 0 && (
