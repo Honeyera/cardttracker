@@ -19,6 +19,7 @@ import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const DUE_WINDOW_DAYS = 3; // "due soon" = unpaid statement due within N days
+const OVERDUE_GRACE_DAYS = 3; // stale due dates are normal; see below
 const DUE_EPSILON = 10; // ignore tiny statement residuals (rounding / payment-timing gaps)
 
 const fmt = (n: number) =>
@@ -79,13 +80,28 @@ serve(async (req) => {
           .gte("transaction_date", c.last_statement_date);
         if (payErr) throw payErr;
         paid = (pays ?? []).reduce((s, p) => s + (Number(p.amount) || 0), 0);
+      } else {
+        // Plaid omits last_statement_date for some issuers (BofA 6125). Without
+        // it the query above can't run, so payments were never subtracted and a
+        // fully-paid statement still alerted for the whole amount. Infer it from
+        // the drop between the statement and the live balance instead: a lower
+        // current balance can only mean money was paid against it. New spending
+        // pushes the balance back up, which makes this 0 — never negative, so it
+        // can only ever UNDER-state what's been paid.
+        paid = Math.max(0, stmt - (Number(c.current_balance) || 0));
       }
       const owed = stmt - paid;
       if (owed <= DUE_EPSILON) continue; // statement covered (ignoring tiny residuals)
 
       const due = c.next_payment_due_date ? new Date(`${c.next_payment_due_date}T00:00:00Z`) : null;
       const days = due ? daysBetween(due, today) : null;
-      const overdue = c.is_overdue === true || (days != null && days < 0);
+      // A due date one day past is normal: issuers roll the cycle a few days
+      // late, so next_payment_due_date goes briefly stale. Only the issuer's own
+      // is_overdue flag is treated as authoritative immediately; judging purely
+      // by the date needs a grace period, or every card reports OVERDUE for a
+      // day or two each month.
+      const overdue = c.is_overdue === true
+        || (days != null && days < -OVERDUE_GRACE_DAYS);
       const dueSoon = days != null && days >= 0 && days <= DUE_WINDOW_DAYS;
       const status: Status = overdue ? "overdue" : dueSoon ? "due" : "upcoming";
       const cycle = c.next_payment_due_date ?? c.last_statement_date ?? "na";
