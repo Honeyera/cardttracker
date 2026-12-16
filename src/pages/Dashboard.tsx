@@ -14,6 +14,8 @@ import { AskBox } from '@/components/AskBox';
 import { ConnectBank } from '@/components/ConnectBank';
 import { ForceMfaSetup } from '@/components/ForceMfaSetup';
 import { Button } from '@/components/ui/button';
+import EssentialsPanel from '@/components/EssentialsPanel';
+import { Essentiality } from '@/utils/essentials';
 import { supabase } from '@/integrations/supabase/client';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Input } from '@/components/ui/input';
@@ -292,7 +294,7 @@ const Dashboard = () => {
     await (supabase as any).from('accounts').update({ display_name: value }).eq('id', id);
     refreshFinance();
   };
-  const { accounts, transactions, cards, alerts, forecast, snapshots, availablePoints, merchantTags, loading, lastSyncedAt } = useFinanceData();
+  const { accounts, transactions, cards, alerts, forecast, snapshots, availablePoints, merchantTags, merchantEssential, loading, lastSyncedAt } = useFinanceData();
   // Owner = the person who owns the finance rows (vs. a granted view-only user,
   // who only sees the owner's rows they were granted). Gates the admin UI.
   const isOwner = useMemo(() => !!user && accounts.some((a) => a.userId === user.id), [user, accounts]);
@@ -316,7 +318,7 @@ const Dashboard = () => {
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null); // YYYY-MM clicked on the spend chart
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null); // category drill-down in the Categories tab
   const [categorySource, setCategorySource] = useState<string | null>(null); // Categories tab: filter to one card/account id (null = all)
-  const [insightTab, setInsightTab] = useState<'spending' | 'categories' | 'activity' | 'recurring' | 'properties' | 'business' | 'projection'>('spending');
+  const [insightTab, setInsightTab] = useState<'spending' | 'categories' | 'essentials' | 'activity' | 'recurring' | 'properties' | 'business' | 'projection'>('spending');
   // Dismissed alerts, keyed by a per-cycle signature so they return when action
   // is next needed (e.g. new due date / new statement). Persisted per browser.
   const [dismissed, setDismissed] = useState<Set<string>>(() => {
@@ -465,6 +467,21 @@ const Dashboard = () => {
     );
     refreshFinance();
   };
+  // Essential / discretionary override for a payee. null clears it, reverting
+  // to the category-based default.
+  const setEssential = async (key: string, level: Essentiality | null) => {
+    if (!user || !key) return;
+    if (level == null) {
+      await (supabase as any).from('merchant_essential').delete().eq('user_id', user.id).eq('merchant_key', key);
+    } else {
+      await (supabase as any).from('merchant_essential').upsert(
+        { user_id: user.id, merchant_key: key, level, updated_at: new Date().toISOString() },
+        { onConflict: 'user_id,merchant_key' },
+      );
+    }
+    refreshFinance();
+  };
+
   // Remove a tag rule — reverts that payee to the default (account-based).
   const removeMerchantTag = async (key: string) => {
     if (!user || !key) return;
@@ -1296,7 +1313,7 @@ const Dashboard = () => {
               <SectionTitle icon={TrendingUp}>Insights</SectionTitle>
               <div className="w-full sm:w-auto min-w-0 overflow-x-auto no-scrollbar">
                 <div className="inline-flex items-center gap-1 rounded-xl bg-muted p-1 w-max">
-                  {(['spending', 'categories', 'activity', 'recurring', 'properties', 'business', 'projection'] as const)
+                  {(['spending', 'categories', 'essentials', 'activity', 'recurring', 'properties', 'business', 'projection'] as const)
                     .filter((t) => (t !== 'projection' || forecast.length > 0)
                       && (t !== 'categories' || categoryData.total > 0 || categorySource != null)
                       && (t !== 'properties' || (isOwner && propertyAccountIds.size > 0))
@@ -1365,6 +1382,21 @@ const Dashboard = () => {
             )}
 
             {/* Spending by category — donut + ranked legend of where money went. */}
+            {insightTab === 'essentials' && (
+              <EssentialsPanel
+                /* Personal only — property (TD) and business (Chase 7015) spend
+                   is tracked separately and isn't part of living expenses. */
+                txns={brandTxns.filter((t) => isPersonal(t)
+                  && !(t.accountId && michaelAccountIds.has(t.accountId)))}
+                outflow={categoryOutflow}
+                merchantKeyOf={merchantKey}
+                availableCash={availableCash}
+                recurring={recurring}
+                overrides={merchantEssential}
+                onSetLevel={setEssential}
+              />
+            )}
+
             {insightTab === 'categories' && (
               <div className="bg-card rounded-2xl border border-border p-5 shadow-sm">
                 <div className="flex items-center justify-between flex-wrap gap-2">

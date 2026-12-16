@@ -3,6 +3,9 @@ import { supabase } from '@/integrations/supabase/client';
 import { useAuth } from '@/contexts/AuthContext';
 import { CardColor } from '@/types/creditCard';
 
+// Stable empty map: a fresh Map() each render would invalidate downstream memos.
+const EMPTY_ESSENTIAL = new Map<string, 'essential' | 'discretionary'>();
+
 // These tables/columns are populated by the external finance sync (ChatGPT →
 // Plaid → Supabase) and are not in the generated types.ts, so we query through
 // an untyped client and map into the interfaces below.
@@ -375,7 +378,21 @@ export function useFinanceData() {
     },
   });
 
+  // Essential / discretionary overrides, same keying as merchant_tags but a
+  // separate axis: that answers "whose money is this", this answers "could I
+  // stop paying it". A payee needs both, independently.
+  const merchantEssentialQuery = useQuery({
+    queryKey: ['finance', 'merchant_essential', user?.id],
+    enabled: !!user,
+    queryFn: async (): Promise<Map<string, 'essential' | 'discretionary'>> => {
+      const { data, error } = await db.from('merchant_essential').select('merchant_key, level');
+      if (error) { console.error('[finance] merchant_essential query failed:', error); return new Map(); }
+      return new Map((data ?? []).map((r: any) => [r.merchant_key as string, r.level as 'essential' | 'discretionary']));
+    },
+  });
+
   return {
+    merchantEssential: merchantEssentialQuery.data ?? EMPTY_ESSENTIAL,
     accounts: accountsQuery.data ?? [],
     transactions: transactionsQuery.data ?? [],
     cards: cardsQuery.data ?? [],
