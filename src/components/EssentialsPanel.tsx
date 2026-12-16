@@ -2,11 +2,12 @@ import { useMemo } from 'react';
 import { format, parseISO } from 'date-fns';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Legend } from 'recharts';
 import { useTheme } from 'next-themes';
-import { Lock, Unlock, ShieldCheck } from 'lucide-react';
+import { Lock, Unlock, ShieldCheck, Wand2 } from 'lucide-react';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 import { FinanceTransaction } from '@/hooks/useFinanceData';
 import { RecurringCharge } from '@/utils/recurring';
-import { Essentiality, essentialityOf, median } from '@/utils/essentials';
+import { Essentiality, defaultEssentiality, median } from '@/utils/essentials';
 
 // Validated with the dataviz validator against both surfaces:
 // light worst-adjacent dE 31.5 (protan) / 37.5 normal; dark 27.3 / 29.3.
@@ -20,6 +21,7 @@ const fmt = (n: number) =>
 
 export default function EssentialsPanel({
   txns, outflow, merchantKeyOf, availableCash, recurring, overrides, onSetLevel,
+  manualOnly, onManualOnlyChange,
 }: {
   txns: FinanceTransaction[];
   outflow: (t: FinanceTransaction) => number;
@@ -28,6 +30,8 @@ export default function EssentialsPanel({
   recurring: RecurringCharge[];
   overrides: Map<string, Essentiality>;
   onSetLevel: (key: string, level: Essentiality | null) => void;
+  manualOnly: boolean;
+  onManualOnlyChange: (v: boolean) => void;
 }) {
   const { resolvedTheme } = useTheme();
   const isDark = resolvedTheme === 'dark';
@@ -37,7 +41,7 @@ export default function EssentialsPanel({
 
   const { months, nut, discretionaryTypical, income, payees } = useMemo(() => {
     const byMonth = new Map<string, { essential: number; discretionary: number; income: number }>();
-    const byPayee = new Map<string, { key: string; label: string; level: Essentiality; total: number; months: Set<string>; last: string }>();
+    const byPayee = new Map<string, { key: string; label: string; level: Essentiality; manual: boolean; total: number; months: Set<string>; last: string }>();
 
     for (const t of txns) {
       const m = t.date.slice(0, 7);
@@ -46,10 +50,14 @@ export default function EssentialsPanel({
       const amt = outflow(t);
       if (amt > 0) {
         const key = merchantKeyOf(t);
-        const level = essentialityOf(t, key, overrides);
+        // In manual mode NOTHING counts as essential until it's been marked —
+        // the owner found the category guesses swept in too much.
+        const level: Essentiality = overrides.get(key)
+          ?? (manualOnly ? 'discretionary' : defaultEssentiality(t));
         row[level] += amt;
         const p = byPayee.get(key) ?? {
-          key, label: t.merchantName || t.description || key, level, total: 0, months: new Set<string>(), last: t.date,
+          key, label: t.merchantName || t.description || key, level,
+          manual: overrides.has(key), total: 0, months: new Set<string>(), last: t.date,
         };
         p.total += amt;
         p.months.add(m);
@@ -91,11 +99,10 @@ export default function EssentialsPanel({
       income: median(complete.slice(-3).map((r) => r.income)),
       payees: [...byPayee.values()].sort((a, b) => b.total - a.total),
     };
-  }, [txns, outflow, merchantKeyOf, overrides, curMonth]);
+  }, [txns, outflow, merchantKeyOf, overrides, curMonth, manualOnly]);
 
   const runway = nut > 0 ? availableCash / nut : null;
   const pctOfIncome = income > 0 ? (nut / income) * 100 : null;
-  const essentialPayees = payees.filter((p) => p.level === 'essential').slice(0, 40);
   const recurringByKey = useMemo(() => new Map(recurring.map((r) => [r.key, r])), [recurring]);
 
   return (
@@ -148,16 +155,30 @@ export default function EssentialsPanel({
       </div>
 
       <div className="bg-card rounded-2xl border border-border p-4 shadow-sm">
-        <p className="text-sm font-semibold">What makes up your must</p>
-        <p className="text-xs text-muted-foreground mb-3">
-          Classified automatically from the category. Click a payee to move it — the change applies to
-          every transaction from that payee, past and future.
+        <div className="flex items-start justify-between gap-3 flex-wrap">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold">Mark your essentials</p>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Every payee, biggest first. A choice applies to all of that payee's transactions,
+              past and future.
+            </p>
+          </div>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground shrink-0 cursor-pointer">
+            <Wand2 className="w-3.5 h-3.5" />
+            Auto-classify
+            <Switch checked={!manualOnly} onCheckedChange={(v) => onManualOnlyChange(!v)} />
+          </label>
+        </div>
+        <p className="text-[11px] text-muted-foreground mt-2 mb-3">
+          {manualOnly
+            ? 'Manual mode: nothing counts as essential until you mark it.'
+            : 'Auto mode: rent, utilities, loans, insurance, medical, groceries and childcare are assumed essential until you say otherwise.'}
         </p>
-        <div className="space-y-1.5 max-h-80 overflow-y-auto">
-          {essentialPayees.length === 0 && (
-            <p className="text-sm text-muted-foreground py-4 text-center">Nothing classified as essential yet.</p>
+        <div className="space-y-1.5 max-h-[28rem] overflow-y-auto">
+          {payees.length === 0 && (
+            <p className="text-sm text-muted-foreground py-4 text-center">No personal spending in range.</p>
           )}
-          {essentialPayees.map((p) => {
+          {payees.slice(0, 120).map((p) => {
             const perMonth = p.total / Math.max(1, p.months.size);
             const rec = recurringByKey.get(p.key);
             return (
@@ -167,18 +188,31 @@ export default function EssentialsPanel({
                   <p className="text-xs text-muted-foreground truncate">
                     {rec ? `${rec.cadence} · next ~${format(parseISO(rec.nextExpectedDate), 'MMM d')}` : `${p.months.size} month${p.months.size === 1 ? '' : 's'}`}
                     {' · last '}{format(parseISO(p.last), 'MMM d')}
+                    {!p.manual && !manualOnly && <span className="ml-1.5 opacity-60">auto</span>}
                   </p>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <span className="text-sm font-semibold tabular-nums">{fmt(perMonth)}<span className="text-muted-foreground font-normal text-xs">/mo</span></span>
-                  <button
-                    type="button"
-                    onClick={() => onSetLevel(p.key, 'discretionary')}
-                    className="text-xs text-muted-foreground hover:text-foreground border border-border rounded-full px-2 py-0.5 transition-colors"
-                    title="Move to discretionary"
-                  >
-                    not a must
-                  </button>
+                  <span className="text-sm font-semibold tabular-nums">
+                    {fmt(perMonth)}<span className="text-muted-foreground font-normal text-xs">/mo</span>
+                  </span>
+                  <div className="inline-flex items-center rounded-lg bg-muted p-0.5">
+                    <button type="button" onClick={() => onSetLevel(p.key, 'essential')}
+                      className={cn('px-2 py-1 rounded-md text-xs font-medium transition-colors',
+                        p.level === 'essential' ? 'bg-card shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground')}>
+                      Must
+                    </button>
+                    <button type="button" onClick={() => onSetLevel(p.key, 'discretionary')}
+                      className={cn('px-2 py-1 rounded-md text-xs font-medium transition-colors',
+                        p.level === 'discretionary' ? 'bg-card shadow-sm text-foreground' : 'text-muted-foreground hover:text-foreground')}>
+                      Optional
+                    </button>
+                  </div>
+                  {p.manual && (
+                    <button type="button" onClick={() => onSetLevel(p.key, null)}
+                      title="Clear — revert to automatic" className="text-xs text-muted-foreground hover:text-foreground">
+                      ×
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -186,28 +220,6 @@ export default function EssentialsPanel({
         </div>
       </div>
 
-      <div className="bg-card rounded-2xl border border-border p-4 shadow-sm">
-        <p className="text-sm font-semibold mb-1">Discretionary — anything here that's actually a must?</p>
-        <p className="text-xs text-muted-foreground mb-3">Top discretionary payees. Move any that you can't stop paying.</p>
-        <div className="space-y-1.5 max-h-60 overflow-y-auto">
-          {payees.filter((p) => p.level === 'discretionary').slice(0, 25).map((p) => (
-            <div key={p.key} className="flex items-center justify-between gap-3 rounded-lg border border-border p-2.5">
-              <p className="text-sm truncate min-w-0">{p.label}</p>
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="text-sm tabular-nums">{fmt(p.total / Math.max(1, p.months.size))}<span className="text-muted-foreground text-xs">/mo</span></span>
-                <button
-                  type="button"
-                  onClick={() => onSetLevel(p.key, 'essential')}
-                  className="text-xs text-muted-foreground hover:text-foreground border border-border rounded-full px-2 py-0.5 transition-colors"
-                  title="Move to essential"
-                >
-                  it's a must
-                </button>
-              </div>
-            </div>
-          ))}
-        </div>
-      </div>
     </div>
   );
 }

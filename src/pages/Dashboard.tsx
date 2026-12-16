@@ -318,6 +318,9 @@ const Dashboard = () => {
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null); // YYYY-MM clicked on the spend chart
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null); // category drill-down in the Categories tab
   const [categorySource, setCategorySource] = useState<string | null>(null); // Categories tab: filter to one card/account id (null = all)
+  // Persisted: the owner may prefer marking essentials by hand rather than
+  // trusting the category heuristic.
+  const [essentialsManual, setEssentialsManual] = useState(() => localStorage.getItem('essentialsManual') === '1');
   const [insightTab, setInsightTab] = useState<'spending' | 'categories' | 'essentials' | 'activity' | 'recurring' | 'properties' | 'business' | 'projection'>('spending');
   // Dismissed alerts, keyed by a per-cycle signature so they return when action
   // is next needed (e.g. new due date / new statement). Persisted per browser.
@@ -1394,6 +1397,11 @@ const Dashboard = () => {
                 recurring={recurring}
                 overrides={merchantEssential}
                 onSetLevel={setEssential}
+                manualOnly={essentialsManual}
+                onManualOnlyChange={(v) => {
+                  setEssentialsManual(v);
+                  localStorage.setItem('essentialsManual', v ? '1' : '0');
+                }}
               />
             )}
 
